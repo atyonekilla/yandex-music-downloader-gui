@@ -18,7 +18,6 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Optional
 
 from yandex_music import Client, DeviceCode, FileDownloadInfo
 from yandex_music.exceptions import DeviceAuthError, YandexMusicError
@@ -28,7 +27,7 @@ DEFAULT_OUT_DIR = Path("downloads")
 
 # (подпись, quality, codecs). codecs=None — все кодеки, которые знает библиотека.
 # Последняя строка разрешает серверу только FLAC: так видно, есть ли lossless вообще.
-PROBES: list[tuple[str, str, Optional[list[str]]]] = [
+PROBES: list[tuple[str, str, list[str] | None]] = [
     ("lossless", "lossless", None),
     ("hq", "hq", None),
     ("nq", "nq", None),
@@ -39,7 +38,7 @@ PROBES: list[tuple[str, str, Optional[list[str]]]] = [
 EXTENSIONS = {"flac": ".flac", "mp3": ".mp3", "mp4": ".m4a"}
 
 
-def detect_container(data: bytes) -> Optional[str]:
+def detect_container(data: bytes) -> str | None:
     if data.startswith(b"fLaC"):
         return "flac"
     if data.startswith(b"ID3") or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
@@ -89,9 +88,11 @@ def print_account(client: Client) -> None:
 
 
 def request_file_info(
-    client: Client, track_id: str, quality: str, codecs: Optional[list[str]]
-) -> Optional[FileDownloadInfo]:
-    file_info = client.tracks_file_info(track_id, quality=quality, codecs=codecs, transport="encraw")
+    client: Client, track_id: str, quality: str, codecs: list[str] | None
+) -> FileDownloadInfo | None:
+    file_info = client.tracks_file_info(
+        track_id, quality=quality, codecs=codecs, transport="encraw"
+    )
     return file_info.download_info if file_info else None
 
 
@@ -152,11 +153,15 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Проверка yandex-music на реальном аккаунте")
     parser.add_argument(
-        "--url", nargs="+", default=[], metavar="URL",
+        "--url",
+        nargs="+",
+        default=[],
+        metavar="URL",
         help="Одна или несколько ссылок на треки (или их ID)",
     )
     parser.add_argument(
-        "--no-download", action="store_true",
+        "--no-download",
+        action="store_true",
         help="Только опросить качества, ничего не скачивать",
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Папка для файлов")

@@ -1,29 +1,37 @@
 [build-system]
-requires = [
-    "setuptools",
-    "setuptools-git"
-]
+requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "yandex-music-downloader"
-version = "3.5.5"
-description = "Загрузчик музыки с сервиса Яндекс.Музыка"
-requires-python = ">=3.9"
-readme = "README.md"
+name = "yandex-music-downloader-ui"
+version = "0.1.0"
+description = "Загрузчик музыки с Яндекс.Музыки с интерфейсом на Qt"
+requires-python = ">=3.11"
+license = "MIT"
 dependencies = [
-    "yandex-music>=3.0.0",
-    "mutagen>=1.47.0",
-    "StrEnum",
-    "pycryptodome",
-    "Pillow",
-    "customtkinter",
-    "imageio-ffmpeg"
+    "yandex-music[crypto]>=3.2.2,<4",
+    "PySide6>=6.8",
+    "mutagen>=1.47",
 ]
 
-[project.scripts]
-yandex-music-downloader = "ymd.cli:main"
-yandex-music-downloader-gui = "ymd.gui:main"
+[project.optional-dependencies]
+dev = [
+    "ruff",
+    "pytest",
+]
 
-[tool.setuptools]
-packages = ["ymd"]
+# Старый код (ymd/) не входит в пакет: он оставлен как справочник
+# и будет удалён, когда заработает новое окно.
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["ymd"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
