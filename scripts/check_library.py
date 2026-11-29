@@ -11,6 +11,10 @@
     .venv\\Scripts\\python scripts\\check_library.py
     .venv\\Scripts\\python scripts\\check_library.py --url URL1 URL2 URL3
     .venv\\Scripts\\python scripts\\check_library.py --no-download --url URL1 URL2
+    .venv\\Scripts\\python scripts\\check_library.py --resolve URL1 URL2 [--limit 20]
+
+4. --resolve: для ссылок на трек, альбом, артиста или плейлист показывает, что найдёт
+   resolver (заголовок, число треков, недоступные, первые пути). Ничего не качает.
 """
 
 import argparse
@@ -21,6 +25,11 @@ from pathlib import Path
 
 from yandex_music import Client, DeviceCode, FileDownloadInfo
 from yandex_music.exceptions import DeviceAuthError, YandexMusicError
+
+from yandex_music_downloader_ui.core.links import parse_link
+from yandex_music_downloader_ui.core.paths import build_path
+from yandex_music_downloader_ui.services.client import AuthError
+from yandex_music_downloader_ui.services.resolver import ResolveError, preview, resolve
 
 TRACK_ID_RE = re.compile(r"(?:^|track/)(\d+)/?$")
 DEFAULT_OUT_DIR = Path("downloads")
@@ -147,6 +156,36 @@ def check_track(client: Client, url: str, out_dir: Path, download: bool) -> bool
     return True
 
 
+def check_resolve(client: Client, url: str, limit: int) -> bool:
+    """Что найдёт resolver по ссылке: заголовок и первые треки с путями. Ничего не качает."""
+    target = parse_link(url)
+    print(f"\n{url}\n  Тип: {target.kind.value}, id {target.id}", end="")
+    print(f", владелец {target.owner}" if target.owner else "")
+
+    info = preview(client, target)
+    print(f"  Предпросмотр: «{info.title}» / {info.subtitle or '—'}, треков: {info.track_count}")
+    print(f"  Обложка: {info.cover_url or '—'}")
+
+    def on_progress(done: int, total: int | None) -> None:
+        print(f"\r  Получаю список: {done}/{total if total is not None else '?'}", end="")
+
+    source = resolve(client, target, on_progress)
+    print()
+    tracks = source.tracks
+    unavailable = [t for t in tracks if not t.available]
+    print(f"  Список: {len(tracks)} треков, недоступно {len(unavailable)}")
+    print(f"  Шаблон: {source.info.template}")
+    for track in tracks[:limit]:
+        mark = "  " if track.available else "✗ "
+        path = build_path(source.info.template, track.meta)
+        print(f"    {mark}{path.as_posix()}")
+        if not track.available:
+            print(f"        причина: {track.unavailable_reason}")
+    if len(tracks) > limit:
+        print(f"    … и ещё {len(tracks) - limit}")
+    return True
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -165,15 +204,34 @@ def main() -> int:
         help="Только опросить качества, ничего не скачивать",
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Папка для файлов")
+    parser.add_argument(
+        "--resolve",
+        nargs="+",
+        default=[],
+        metavar="URL",
+        help="Ссылки на что угодно: показать, что найдёт resolver (ничего не качает)",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=10, help="Сколько треков показывать в --resolve"
+    )
     args = parser.parse_args()
 
     try:
         client = login()
         print_account(client)
-        if not args.url:
-            print("\nСсылки не переданы — проверка треков пропущена (--url ...)")
-            return 0
         failed = 0
+        for url in args.resolve:
+            try:
+                check_resolve(client, url, args.limit)
+            except (ResolveError, AuthError, YandexMusicError, ValueError) as exc:
+                print(f"\n  Ошибка: {type(exc).__name__}: {exc}")
+                failed += 1
+        if args.resolve and not args.url:
+            print(f"\nГотово: ссылок {len(args.resolve)}, с ошибками {failed}")
+            return 0 if failed == 0 else 1
+        if not args.url:
+            print("\nСсылки не переданы — проверка треков пропущена (--url ... или --resolve ...)")
+            return 0
         for url in args.url:
             try:
                 ok = check_track(client, url, args.out, download=not args.no_download)
