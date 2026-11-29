@@ -102,8 +102,8 @@ def test_soft_cleaning_keeps_allowed_characters() -> None:
 def test_slash_in_value_does_not_create_folders() -> None:
     meta = TrackMeta(title="Back in Black", artists=("AC/DC",), album="Back\\in")
     assert parts(build_path("{artist}/{album}/{title}", meta)) == (
-        "AC_DC",
-        "Back_in",
+        "AC-DC",
+        "Back-in",
         "Back in Black",
     )
 
@@ -111,8 +111,23 @@ def test_slash_in_value_does_not_create_folders() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ('What? "Yes": <No> | *', "What_ _Yes__ _No_ _ _"),
-        ("Tab\there", "Tab_here"),
+        ('What? "Yes": <No> | *', "What 'Yes' - (No) -"),
+        ("Tab\there", "Tab here"),
+        ("Line\nbreak\x07bell", "Line breakbell"),
+        # реальные названия из «Мне нравится»
+        (
+            'Sign Of The Times (From "Project Hail Mary") (Epic Version)',
+            "Sign Of The Times (From 'Project Hail Mary') (Epic Version)",
+        ),
+        (
+            "Flying Through the Air (из фильма «Обитель зла: Возмездие»)",
+            "Flying Through the Air (из фильма «Обитель зла - Возмездие»)",
+        ),
+        ("12:30", "12-30"),
+        ("AC/DC", "AC-DC"),
+        ("Who? Me", "Who Me"),
+        ("A ? B", "A B"),
+        ("Сестра́ Петра́", "Сестра́ Петра́"),
         ("Vol.", "Vol"),
         ("Vol. ...", "Vol"),
         ("  spaces  ", "spaces"),
@@ -150,7 +165,7 @@ def test_album_artist_falls_back_to_track_artist() -> None:
 
 def test_value_that_cleans_to_nothing() -> None:
     meta = TrackMeta(title="???", album="...")
-    assert parts(build_path("{album}/{title}", meta)) == ("_", "___")
+    assert parts(build_path("{album}/{title}", meta)) == ("_", "_")
 
 
 # --- длина ------------------------------------------------------------------

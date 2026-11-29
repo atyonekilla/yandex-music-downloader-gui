@@ -163,7 +163,12 @@ def check_resolve(client: Client, url: str, limit: int) -> bool:
     print(f", владелец {target.owner}" if target.owner else "")
 
     info = preview(client, target)
-    print(f"  Предпросмотр: «{info.title}» / {info.subtitle or '—'}, треков: {info.track_count}")
+    count = (
+        f"альбомов: {info.album_count}"
+        if info.album_count is not None
+        else f"треков: {info.track_count}"
+    )
+    print(f"  Предпросмотр: «{info.title}» / {info.subtitle or '—'}, {count}")
     print(f"  Обложка: {info.cover_url or '—'}")
 
     def on_progress(done: int, total: int | None) -> None:

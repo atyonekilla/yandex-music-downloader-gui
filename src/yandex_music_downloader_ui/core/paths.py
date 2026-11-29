@@ -5,9 +5,19 @@
 
     {album_artist}/{album}/{number_padded} - {title}
 
-Значения полей очищаются только от того, что запрещает Windows: ``< > : " / \\ | ? *``,
-управляющих символов, точек и пробелов в конце, зарезервированных имён (CON, NUL…).
-Всё остальное (точки внутри, ``&``, запятые, кириллица) остаётся как есть.
+Значения полей очищаются только от того, что запрещает Windows, причём запрещённые
+символы заменяются на похожие разрешённые::
+
+    "  → '        «From "X"» → «From 'X'»
+    :  → « - »    «Обитель зла: Возмездие» → «Обитель зла - Возмездие» (без пробела — «-»)
+    / \\ | → -     «AC/DC» → «AC-DC»
+    ? *  → убрать «What?» → «What»
+    < >  → ( )
+    управляющие символы → убрать (табуляция и перевод строки → пробел)
+
+Также убираются точки и пробелы в конце, а к зарезервированным именам (CON, NUL…)
+добавляется «_». Всё остальное (точки внутри, ``&``, запятые, кириллица, знаки ударения)
+остаётся как есть.
 
 Расширение к результату добавляйте через :func:`with_extension`, а не
 ``Path.with_suffix``: у ``01 - Mr. Brightside`` суффиксом считается ``. Brightside``.
@@ -54,6 +64,21 @@ FIELDS = frozenset(
 _DISC_FIELDS = frozenset({"disc", "disc_padded"})
 
 _FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+# Замены запрещённых символов на похожие разрешённые. Порядок важен:
+# сначала «: » → « - », потом одиночное двоеточие.
+_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"[\t\n\r]"), " "),
+    (re.compile(r"[\x00-\x1f]"), ""),
+    (re.compile(r'"'), "'"),
+    (re.compile(r":\s+"), " - "),
+    (re.compile(r":"), "-"),
+    (re.compile(r"[/\\|]"), "-"),
+    (re.compile(r"[?*]"), ""),
+    (re.compile(r"<"), "("),
+    (re.compile(r">"), ")"),
+    (re.compile(r"\s{2,}"), " "),
+]
 _RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -150,7 +175,7 @@ def with_extension(path: PurePath, extension: str) -> PurePath:
 
 def clean_component(text: str, max_bytes: int = MAX_COMPONENT_BYTES) -> str:
     """Делает строку допустимым именем файла или папки на Windows и Linux."""
-    text = _FORBIDDEN_RE.sub("_", text).strip(" ")
+    text = _replace_forbidden(text).strip(" ")
     text = _truncate_utf8(text, max_bytes)
     text = text.rstrip(". ")
     if not text:
@@ -193,8 +218,15 @@ def _field_values(meta: TrackMeta, has_disc_field: bool) -> list[tuple[str, str]
 
 
 def _clean_value(value: str) -> str:
-    # Разделители внутри значения не должны создавать новые папки: «AC/DC» → «AC_DC».
-    return _FORBIDDEN_RE.sub("_", value).strip()
+    # Разделители внутри значения не должны создавать новые папки: «AC/DC» → «AC-DC».
+    return _replace_forbidden(value).strip()
+
+
+def _replace_forbidden(text: str) -> str:
+    for pattern, replacement in _REPLACEMENTS:
+        text = pattern.sub(replacement, text)
+    # Страховка: если что-то запрещённое осталось, оно станет «_».
+    return _FORBIDDEN_RE.sub("_", text)
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> str:

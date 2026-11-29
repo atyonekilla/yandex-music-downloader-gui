@@ -256,19 +256,34 @@ def test_resolve_artist_pages_and_progress() -> None:
     assert source.info.title == "The White Stripes"
     assert source.info.cover_url == "https://c/1000x1000"
     assert len(source.tracks) == 6 and source.info.track_count == 6
+    assert source.info.album_count == 3
+    # Первый запрос — из заголовка (число альбомов), дальше постраничный список.
     assert [c for c in client.calls if c[0] == "artists_direct_albums"] == [
+        ("artists_direct_albums", "100", 0),
         ("artists_direct_albums", "100", 0),
         ("artists_direct_albums", "100", 1),
     ]
     assert progress[0] == (0, 6) and progress[-1] == (6, 6)
 
 
-def test_preview_artist_does_not_load_albums() -> None:
+def test_preview_artist_shows_album_count_not_server_track_count() -> None:
     client = FakeClient()
-    client.artist_map["100"] = Artist(id=100, name="X", counts=counts(42))
+    # Сервер считает 3 трека (с участием в чужих релизах), а альбомов у артиста 2.
+    client.artist_map["100"] = Artist(id=100, name="X", counts=counts(3))
+    client.artist_album_pages["100"] = [
+        ArtistAlbums(albums=[make_album(1, [[]])], pager=Pager(total=2, page=0, per_page=1))
+    ]
     info = preview(client, target("https://music.yandex.ru/artist/100"))
-    assert info.track_count == 42
-    assert [c[0] for c in client.calls] == ["artists"]
+    assert info.album_count == 2
+    assert info.track_count is None
+    # Альбомы целиком не загружаются.
+    assert [c[0] for c in client.calls] == ["artists", "artists_direct_albums"]
+
+
+def test_preview_artist_without_albums() -> None:
+    client = FakeClient()
+    client.artist_map["100"] = Artist(id=100, name="X")
+    assert preview(client, target("https://music.yandex.ru/artist/100")).album_count is None
 
 
 # --- плейлисты --------------------------------------------------------------------

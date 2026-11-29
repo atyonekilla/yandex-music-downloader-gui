@@ -63,6 +63,9 @@ class SourceInfo:
     cover_url: str | None
     track_count: int | None
     template: str
+    # Только для артиста: число его альбомов (включая синглы и EP). Число треков
+    # в предпросмотре артиста не показываем: сервер считает и чужие релизы с его участием.
+    album_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -274,13 +277,19 @@ def _artist_info(client: Client, target: Target) -> SourceInfo:
         raise ResolveError("Исполнитель не найден")
     artist = artists[0]
     cover = artist.cover.uri if artist.cover else None
+    # Одна маленькая страница: из неё нужен только pager.total — число альбомов.
+    first_page = client.artists_direct_albums(target.id, page=0, page_size=1, sort_by="year")
+    album_count = None
+    if first_page is not None:
+        album_count = first_page.pager.total if first_page.pager else len(first_page.albums)
     return SourceInfo(
         target=target,
         title=artist.name or target.id,
         subtitle="Исполнитель",
         cover_url=cover_url(cover or artist.og_image),
-        track_count=artist.counts.tracks if artist.counts else None,
+        track_count=None,
         template=DEFAULT_ALBUM_TEMPLATE,
+        album_count=album_count,
     )
 
 
