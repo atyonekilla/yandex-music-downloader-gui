@@ -12,15 +12,19 @@
     .venv\\Scripts\\python scripts\\check_library.py --url URL1 URL2 URL3
     .venv\\Scripts\\python scripts\\check_library.py --no-download --url URL1 URL2
     .venv\\Scripts\\python scripts\\check_library.py --resolve URL1 URL2 [--limit 20]
+    .venv\\Scripts\\python scripts\\check_library.py --download URL --folder D:\\Music
 
 4. --resolve: для ссылок на трек, альбом, артиста или плейлист показывает, что найдёт
    resolver (заголовок, число треков, недоступные, первые пути). Ничего не качает.
+5. --download: создаёт задание в базе (или продолжает незавершённое для той же ссылки
+   и папки) и качает его. Ctrl+C — отмена; повторный запуск той же команды продолжает.
 """
 
 import argparse
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 from yandex_music import Client, DeviceCode, FileDownloadInfo
@@ -29,6 +33,16 @@ from yandex_music.exceptions import DeviceAuthError, YandexMusicError
 from yandex_music_downloader_ui.core.links import parse_link
 from yandex_music_downloader_ui.core.paths import build_path
 from yandex_music_downloader_ui.services.client import AuthError
+from yandex_music_downloader_ui.services.downloader import (
+    Downloader,
+    JobFinished,
+    JobStarted,
+    TrackDone,
+    TrackFailed,
+    TrackSkipped,
+)
+from yandex_music_downloader_ui.services.downloader import Warning as DownloadWarning
+from yandex_music_downloader_ui.services.jobs import JobStore
 from yandex_music_downloader_ui.services.resolver import ResolveError, preview, resolve
 
 TRACK_ID_RE = re.compile(r"(?:^|track/)(\d+)/?$")
@@ -191,6 +205,77 @@ def check_resolve(client: Client, url: str, limit: int) -> bool:
     return True
 
 
+def check_download(client: Client, url: str, folder: Path, quality: str, workers: int) -> bool:
+    """Создаёт (или продолжает) задание и качает его, печатая события. Ctrl+C — отмена."""
+    target = parse_link(url)
+    folder = folder.resolve()
+    with JobStore() as store:
+        job = store.find_job(target, folder)
+        if job is not None:
+            print(f"\nПродолжаю задание #{job.id} «{job.title}» ({job.quality}) → {job.folder}")
+        else:
+            print(f"\nПолучаю список: {url}")
+            source = resolve(
+                client, target, lambda d, t: print(f"\r  {d}/{t if t else '?'}", end="")
+            )
+            print()
+            job = store.create_job(source, folder, quality)
+            print(f"Создано задание #{job.id} «{job.title}» ({quality}) → {job.folder}")
+        print(f"База заданий: {store.path}")
+
+        titles = {t.position: f"{t.artists} - {t.title}" for t in store.tracks(job.id)}
+        done = 0
+
+        def on_event(event: object) -> None:
+            nonlocal done
+            if isinstance(event, JobStarted):
+                print(f"Всего {event.total}, осталось скачать {event.to_download}")
+            elif isinstance(event, TrackDone):
+                done += 1
+                size = event.size / 1024 / 1024
+                rate = f"{event.bitrate} кбит/с" if event.bitrate else "lossless"
+                print(
+                    f"  ✓ {done}. {event.path.as_posix()}  [{event.codec}, {rate}, {size:.1f} МБ]"
+                )
+            elif isinstance(event, TrackSkipped):
+                print(f"  ⏭ {titles.get(event.position)}: {event.reason}")
+            elif isinstance(event, TrackFailed):
+                print(
+                    f"  ✗ {titles.get(event.position)}: {event.error} "
+                    f"(осталось попыток: {event.attempts_left})"
+                )
+            elif isinstance(event, DownloadWarning):
+                print(f"  ! {event.message}")
+
+        cancel = threading.Event()
+        downloader = Downloader(
+            client, store, job.id, workers=workers, on_event=on_event, cancel=cancel
+        )
+        results: list[JobFinished] = []
+        thread = threading.Thread(target=lambda: results.append(downloader.run()))
+        thread.start()
+        try:
+            while thread.is_alive():
+                thread.join(0.2)
+        except KeyboardInterrupt:
+            print("\nОтмена: жду треки, которые уже качаются…")
+            cancel.set()
+            thread.join()
+
+        if not results:
+            print("Загрузка прервалась с ошибкой (см. выше)")
+            return False
+        result = results[0]
+        counts = ", ".join(f"{s.value}: {n}" for s, n in result.counts.items() if n)
+        state = "завершено" if result.finished else "не завершено"
+        if result.cancelled:
+            state += ", отменено — запустите ту же команду, чтобы продолжить"
+        print(f"Итог: {counts} ({state})")
+        if result.error:
+            print(f"Остановлено: {result.error}")
+        return result.finished
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -219,11 +304,20 @@ def main() -> int:
     parser.add_argument(
         "--limit", type=int, default=10, help="Сколько треков показывать в --resolve"
     )
+    parser.add_argument(
+        "--download", metavar="URL", help="Скачать по ссылке через задание (Ctrl+C — отмена)"
+    )
+    parser.add_argument("--folder", type=Path, default=DEFAULT_OUT_DIR, help="Папка для --download")
+    parser.add_argument("--quality", choices=("lossless", "hq", "nq"), default="lossless")
+    parser.add_argument("--workers", type=int, default=2, choices=range(1, 5))
     args = parser.parse_args()
 
     try:
         client = login()
         print_account(client)
+        if args.download:
+            ok = check_download(client, args.download, args.folder, args.quality, args.workers)
+            return 0 if ok else 1
         failed = 0
         for url in args.resolve:
             try:
