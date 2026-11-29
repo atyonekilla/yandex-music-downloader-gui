@@ -29,6 +29,7 @@ from yandex_music_downloader_ui.services import client as client_module
 from yandex_music_downloader_ui.services.client import AuthError, create_client
 from yandex_music_downloader_ui.services.resolver import (
     ResolveError,
+    album_dates,
     convert_track,
     cover_url,
     full_title,
@@ -420,3 +421,47 @@ def test_create_client_bad_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module.Client, "init", fail_init)
     with pytest.raises(AuthError, match="недействителен"):
         create_client("token")
+
+
+# --- даты-заглушки ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        # реальный случай: альбом 20353 «The Dethalbum»
+        ({"year": 1899, "release_date": "1899-12-31T00:00:00+03:00"}, (None, None)),
+        ({"year": 1900, "release_date": "1900-01-01"}, (None, None)),
+        ({"year": 2007, "release_date": "2007-09-25T00:00:00+04:00"}, (2007, "2007-09-25")),
+        ({"year": 2007}, (2007, None)),
+        # запасные поля
+        ({"year": 1899, "original_release_year": 2007}, (2007, None)),
+        ({"year": None, "start_date": "2007-09-25T00:00:00+04:00"}, (2007, None)),
+        ({"year": 1899, "original_release_year": 1899, "start_date": "1899-12-31"}, (None, None)),
+        # дата не совпадает с годом — не пишем, чтобы не было «2007» и «1899-12-31» сразу
+        ({"year": 1899, "original_release_year": 2007, "release_date": "1899-12-31"}, (2007, None)),
+        ({"year": 2007, "release_date": "2010-01-01"}, (2007, None)),
+        # мусор и будущее
+        ({"year": 2999, "release_date": "2999-01-01"}, (None, None)),
+        ({"year": 2007, "release_date": "not-a-date"}, (2007, None)),
+        ({"year": 2007, "release_date": "2007-13-45"}, (2007, None)),
+    ],
+)
+def test_album_dates(fields: dict, expected: tuple) -> None:
+    assert album_dates(Album(id=1, **fields)) == expected
+
+
+def test_album_dates_without_album() -> None:
+    assert album_dates(None) == (None, None)
+
+
+def test_placeholder_date_not_in_tags_or_path() -> None:
+    album = make_album(500, [[make_track(1, title="Murmaider")]])
+    album.year, album.release_date = 1899, "1899-12-31T00:00:00+03:00"
+    resolved = convert_track(album.volumes[0][0], album=album, volumes=album.volumes)
+    assert resolved.tags.year is None and resolved.tags.release_date is None
+    assert resolved.tags.date_text is None
+    assert build_path("{year} - {album}/{title}", resolved.meta).parts == (
+        "Unknown Year - Elephant",
+        "Murmaider",
+    )

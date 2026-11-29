@@ -43,7 +43,12 @@ from yandex_music_downloader_ui.services.downloader import (
 )
 from yandex_music_downloader_ui.services.downloader import Warning as DownloadWarning
 from yandex_music_downloader_ui.services.jobs import JobStore
-from yandex_music_downloader_ui.services.resolver import ResolveError, preview, resolve
+from yandex_music_downloader_ui.services.resolver import (
+    ResolvedTrack,
+    ResolveError,
+    preview,
+    resolve,
+)
 
 TRACK_ID_RE = re.compile(r"(?:^|track/)(\d+)/?$")
 DEFAULT_OUT_DIR = Path("downloads")
@@ -194,6 +199,8 @@ def check_resolve(client: Client, url: str, limit: int) -> bool:
     unavailable = [t for t in tracks if not t.available]
     print(f"  Список: {len(tracks)} треков, недоступно {len(unavailable)}")
     print(f"  Шаблон: {source.info.template}")
+    if tracks:
+        print_album_dates(client, tracks[0])
     for track in tracks[:limit]:
         mark = "  " if track.available else "✗ "
         path = build_path(source.info.template, track.meta)
@@ -203,6 +210,23 @@ def check_resolve(client: Client, url: str, limit: int) -> bool:
     if len(tracks) > limit:
         print(f"    … и ещё {len(tracks) - limit}")
     return True
+
+
+def print_album_dates(client: Client, track: ResolvedTrack) -> None:
+    """Сырые поля дат альбома первого трека и что из них выбрал resolver."""
+    full = client.albums_with_tracks(track.album_id) if track.album_id else None
+    raw = client.tracks([track.track_id])
+    pub_date = raw[0].pub_date if raw else None
+    if full is None:
+        print("  Даты: альбом не найден")
+        return
+    print(
+        f"  Даты альбома {full.id}: year={full.year}, "
+        f"original_release_year={full.original_release_year}, "
+        f"release_date={full.release_date}, start_date={full.start_date}; "
+        f"pub_date трека={pub_date}"
+    )
+    print(f"  Выбрано: год={track.tags.year}, дата={track.tags.release_date}")
 
 
 def check_download(client: Client, url: str, folder: Path, quality: str, workers: int) -> bool:

@@ -13,6 +13,7 @@
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import date, datetime
 
 from yandex_music import Album, Client, Playlist, Track
 from yandex_music.exceptions import NetworkError, NotFoundError, UnauthorizedError
@@ -23,6 +24,8 @@ from ..core.tagging import TrackTags
 from .client import AuthError, current_user_id
 
 COVER_SIZE = "1000x1000"
+# Годы раньше этого считаем заглушкой (у Яндекса встречается 1899 / 1899-12-31).
+MIN_YEAR = 1901
 TRACKS_PAGE_SIZE = 50
 ALBUMS_PAGE_SIZE = 50
 TRACK_URL = "https://music.yandex.ru/album/{album_id}/track/{track_id}"
@@ -153,8 +156,7 @@ def convert_track(
     album_artists = tuple(a.name for a in (album.artists if album else []) if a.name)
     album_title = full_title(album.title, album.version) if album else None
     title = full_title(track.title, track.version)
-    year = album.year if album else None
-    release_date = album.release_date[:10] if album and album.release_date else None
+    year, release_date = album_dates(album)
     genre = album.genre if album else None
     album_id = str(album.id) if album and album.id is not None else None
     track_id = str(track.id)
@@ -205,6 +207,53 @@ def convert_track(
         tags=tags,
         cover_url=cover_url(cover_uri),
     )
+
+
+def album_dates(album: Album | None) -> tuple[int | None, str | None]:
+    """Год и дата выпуска альбома без дат-заглушек.
+
+    Яндекс у части альбомов отдаёт «нулевую» дату: ``year=1899``,
+    ``release_date=1899-12-31``. Такие значения считаем неизвестными.
+    Год берётся из первого правдоподобного поля: ``year`` → ``original_release_year``
+    → год из ``start_date``. Полная дата записывается, только если она правдоподобна
+    и совпадает с выбранным годом. ``pub_date`` трека не используем: это дата
+    появления на сервисе, а не выпуска.
+    """
+    if album is None:
+        return None, None
+    year = next(
+        (
+            y
+            for y in (album.year, album.original_release_year, _date_year(album.start_date))
+            if _plausible_year(y)
+        ),
+        None,
+    )
+    release_date = _date_part(album.release_date)
+    if release_date is not None and (year is None or _date_year(release_date) != year):
+        release_date = None
+    return year, release_date
+
+
+def _plausible_year(year: int | None) -> bool:
+    return year is not None and MIN_YEAR <= year <= datetime.now().year + 1
+
+
+def _date_part(value: str | None) -> str | None:
+    """``YYYY-MM-DD`` из даты сервера (``2007-09-25T00:00:00+04:00``) или ``None``."""
+    if not value or len(value) < 10:
+        return None
+    try:
+        parsed = date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+    return value[:10] if _plausible_year(parsed.year) else None
+
+
+def _date_year(value: str | None) -> int | None:
+    if not value or len(value) < 4 or not value[:4].isdigit():
+        return None
+    return int(value[:4])
 
 
 def full_title(title: str | None, version: str | None) -> str | None:
