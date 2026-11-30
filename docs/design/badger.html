@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Барсук — прототип анимации</title>
+<!--
+  Прототип пиксельного барсука, облачка состояний и значка программы.
+  Утверждён 2026-11-30. Это эталон для переноса в Qt (этап 4):
+  - build(o) рисует барсука в сетке 48×28 по параметрам позы;
+  - FR — кадры четырёх состояний, SPEED — длительность кадра в мс;
+  - ICONS / TEXT — содержимое облачка; FACE — значок 16×16 на тёмном фоне.
+  Откройте файл в браузере, чтобы посмотреть анимацию.
+-->
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+:root{--surface-2:#fff;--bg-neutral:#f1efe8;--border:#e3e1da;--border-strong:#c9c6bc;--text-primary:#1c1b1a;--text-secondary:#5f5e5a;--fill-accent:#378ADD;--on-accent:#fff;--bg-accent:#e6f1fb;--border-accent:#85b7eb;--text-accent:#185fa5;--radius:8px}
+@media (prefers-color-scheme: dark){:root{--surface-2:#262624;--bg-neutral:#30302e;--border:#3a3936;--border-strong:#55544f;--text-primary:#f4f2ec;--text-secondary:#b4b2a9;--bg-accent:#0c447c;--border-accent:#378add;--text-accent:#b5d4f4}}
+body{margin:0;padding:24px;background:var(--surface-2);color:var(--text-primary);font-family:system-ui,sans-serif;max-width:760px}
+.card{background:var(--surface-2);border:0.5px solid var(--border);border-radius:12px;padding:1rem 1.25rem}
+.b{border:0.5px solid var(--border-strong);border-radius:var(--radius);padding:6px 12px;display:inline-flex;align-items:center;gap:6px;background:var(--surface-2);cursor:pointer;font-size:13px;color:var(--text-primary)}
+.b:hover{background:var(--bg-accent);border-color:var(--border-accent);color:var(--text-accent)}
+.b.on{background:var(--fill-accent);color:var(--on-accent);border-color:var(--fill-accent)}
+.cap{font-size:12px;color:var(--text-secondary)}
+.px{shape-rendering:crispEdges;display:block}
+.stage{position:relative;background:var(--bg-neutral);border-radius:var(--radius);display:flex;align-items:flex-end;justify-content:center;height:156px}
+.bub{position:absolute;transform-origin:30% 100%;pointer-events:none}
+.bub.pop{animation:pop .28s cubic-bezier(.3,1.6,.5,1)}
+.bub.idle{animation:float 1.6s ease-in-out infinite}
+@keyframes pop{from{transform:scale(.2);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+</style>
+</head>
+<body>
+<div class="card" style="margin-bottom:1rem">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
+    <span class="b on" data-s="run">Бежит</span>
+    <span class="b" data-s="sit">Пауза</span>
+    <span class="b" data-s="sad">Ошибки</span>
+    <span class="b" data-s="happy">Готово</span>
+    <span style="flex:1"></span>
+    <span class="cap">Облачко:</span>
+    <span class="b on" data-m="icon">Значок</span>
+    <span class="b" data-m="text">Текст</span>
+    <span class="b" data-m="both">Оба</span>
+  </div>
+  <div style="position:relative;height:6px;margin:124px 10px 10px">
+    <div style="position:absolute;inset:0;border-radius:3px;background:var(--bg-neutral);overflow:hidden"><div id="fill" style="width:0%;height:100%;background:var(--fill-accent)"></div></div>
+    <div id="movwrap" style="position:absolute;left:0%;bottom:-6px;width:96px;height:56px;margin-left:-80px">
+      <svg id="mov" class="px" viewBox="0 0 48 28" width="96" height="56" role="img" aria-label="Барсук"></svg>
+      <div class="bub" id="movbub" style="left:58px;bottom:48px"></div>
+    </div>
+  </div>
+  <div style="display:flex;justify-content:space-between" class="cap"><span id="lbl">Качается: 0 из 15</span><span id="pct">0 %</span></div>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:1rem">
+  <div class="card" style="padding:.75rem;text-align:center"><div class="stage"><svg class="px anim" data-s="run" viewBox="0 0 48 28" width="168" height="98"></svg></div><div class="cap" style="margin-top:6px">Бежит</div></div>
+  <div class="card" style="padding:.75rem;text-align:center"><div class="stage"><svg class="px anim" data-s="sit" viewBox="0 0 48 28" width="168" height="98"></svg><div class="bub" data-for="sit"></div></div><div class="cap" style="margin-top:6px">Пауза или отмена</div></div>
+  <div class="card" style="padding:.75rem;text-align:center"><div class="stage"><svg class="px anim" data-s="sad" viewBox="0 0 48 28" width="168" height="98"></svg><div class="bub" data-for="sad"></div></div><div class="cap" style="margin-top:6px">Есть ошибки</div></div>
+  <div class="card" style="padding:.75rem;text-align:center"><div class="stage"><svg class="px anim" data-s="happy" viewBox="0 0 48 28" width="168" height="98"></svg><div class="bub" data-for="happy"></div></div><div class="cap" style="margin-top:6px">Готово</div></div>
+</div>
+
+<div class="card" style="display:flex;align-items:center;gap:20px">
+  <div style="display:flex;align-items:flex-end;gap:12px"><svg class="px ico" viewBox="0 0 20 20" width="100" height="100"></svg><svg class="px ico" viewBox="0 0 20 20" width="40" height="40"></svg><svg class="px ico" viewBox="0 0 20 20" width="20" height="20"></svg></div>
+  <div><div style="font-weight:500;font-size:14px">Значок: морда на тёмном</div><div class="cap">16×16 на фоне 20×20, тёмный #2C2C2A</div></div>
+</div>
+
+<script>
+const PAL={K:'#1C1B1A',D:'#3A3936',G:'#6E6D67',g:'#8F8D86',L:'#B8B6AE',l:'#D6D4CC',W:'#F4F2EC',E:'#FFFFFF',c:'#C9C6BC',Y:'#EF9F27',B:'#4A9BEA',Z:'#9C9A93',S:'rgba(0,0,0,0.16)',P:'#378ADD',A:'#3B9A2A',I:'#FFFFFF'};
+const WD=48,HT=28,GROUND=23;
+const blank=()=>Array.from({length:HT},()=>Array(WD).fill('.'));
+function build(o){
+  const g=blank();const set=(x,y,c)=>{x=Math.round(x);y=Math.round(y);if(x>=0&&x<WD&&y>=0&&y<HT)g[y][x]=c;};
+  const tw=o.tail||0;
+  for(let i=0;i<5;i++){const x=6-i,y0=12-tw*Math.floor(i/2)+Math.floor(i*0.6);set(x,y0,i>2?'l':'L');set(x,y0+1,'g');if(i<3)set(x,y0+2,'G');}
+  for(let x=6;x<=31;x++){const t=(x-18)/13;const top=Math.round(8.8+2.4*t*t);const bot=17-(x<10?Math.round((10-x)*0.8):0);
+    for(let y=top;y<=bot;y++){let c;if(y===top)c=(x%3===0)?'L':'D';else if(y===top+1)c=(x%2===0)?'l':'L';else if(y===top+2)c=((x+y)%3===0)?'g':'L';else if(y>=bot-1)c=(y===bot)?'K':'D';else c=((x*5+y*3)%7===0)?'l':((x+2*y)%4===0)?'G':'g';if(x===6||x===7&&y>top+1)c=y<=top+1?'D':c==='l'?'g':c;set(x,y,c);}}
+  const hd=o.headDrop||0;
+  const topH=x=>5.2+(x-27)*0.44+hd, botH=x=>18.6-(x-27)*0.17+hd;
+  for(let x=27;x<=46;x++){const tp=Math.round(topH(x)),bt=Math.round(botH(x));
+    for(let y=tp;y<=bt;y++){const rel=y-tp;let c;
+      if(rel<=1)c=(rel===0&&x<31)?'l':'W';
+      else if(rel<=5+(x<34?1:0)-(x>42?1:0))c=(x<29&&rel===2)?'D':'K';
+      else if(y>=bt-1&&x<35)c=(y===bt)?'K':'D';
+      else c=(x>43&&y===bt)?'l':'W';
+      set(x,y,c);}}
+  const ex=38,ey=Math.round(topH(38))+3;
+  if(o.happy){set(ex-1,ey+1,'W');set(ex,ey,'W');set(ex+1,ey,'W');set(ex+2,ey+1,'W');}
+  else if(!o.blink){set(ex,ey,'E');set(ex+1,ey,'E');set(ex,ey+1,'l');set(ex+1,ey+1,'D');}
+  const ey0=Math.round(topH(31))-3;
+  set(30,ey0,'W');set(31,ey0,'W');set(32,ey0,'l');
+  set(29,ey0+1,'K');set(30,ey0+1,'K');set(31,ey0+1,'K');set(32,ey0+1,'K');set(33,ey0+1,'D');
+  set(30,ey0+2,'K');set(31,ey0+2,'K');set(32,ey0+2,'K');
+  const ny=Math.round(topH(46))+1;
+  for(let y=ny-1;y<=ny+1;y++){set(46,y,'K');set(47,y,'K');}set(47,ny-1,'G');set(46,ny+2,'D');set(45,ny-2,'l');
+  if(o.tear!=null)set(ex,ey+3+o.tear,'B');
+  if(o.sit){const out=blank();for(let y=0;y<HT;y++)for(let x=0;x<WD;x++){if(g[y][x]==='.')continue;const n2=y-Math.round(Math.max(0,x-12)*0.28)+4;if(n2>=0&&n2<HT)out[n2][x]=g[y][x];}for(let y=0;y<HT;y++)g[y]=out[y];
+    for(const lx of [26,30]){const topY=17-Math.round((lx+1-12)*0.28)+4-1;for(let y=topY;y<GROUND;y++){set(lx,y,y<topY+2?'D':'K');set(lx+1,y,'K');set(lx+2,y,y<topY+2?'D':'K');}set(lx+3,GROUND-1,'c');}
+    for(let x=7;x<=14;x++){set(x,GROUND-1,'K');set(x,GROUND-2,x<9?'D':'K');}set(15,GROUND-1,'c');}
+  else{const legs=[[9,'A'],[14,'B'],[24,'B'],[28,'A']];const ph=o.phase||0,dxA=[-2,0,2,0][ph],dxB=[2,0,-2,0][ph],lA=[0,1,0,0][ph],lB=[0,0,0,1][ph];
+    for(const [lx,grp] of legs){const dx=o.tuck?0:(grp==='A'?dxA:dxB),lift=o.tuck?2:(grp==='A'?lA:lB);const y0=16,y1=GROUND-1-lift;for(let y=y0;y<=y1;y++){const s=Math.round(dx*(y-y0)/(y1-y0||1));set(lx+s,y,y<18?'D':'K');set(lx+1+s,y,'K');set(lx+2+s,y,y<18?'D':'G');}set(lx+3+dx,y1,'c');set(lx+dx,y1,'K');}}
+  return g;}
+function addStars(g,a){const st=(x,y)=>{[[0,0],[1,0],[-1,0],[0,1],[0,-1]].forEach(([p,q])=>{const X=x+p,Y=y+q;if(X>=0&&X<WD&&Y>=0&&Y<HT&&g[Y][X]==='.')g[Y][X]='Y';});};if(a){st(4,3);st(20,1);}else{st(9,1);st(24,4);}}
+function addZ(g,k){const x=18+Math.floor(k/2),y=3-Math.floor(k/3);[[0,0],[1,0],[2,0],[1,1],[0,2],[1,2],[2,2]].forEach(([a,b])=>{const X=x+a,Y=y+b;if(Y>=0&&X<WD&&g[Y][X]==='.')g[Y][X]='Z';});}
+function shadow(g){for(let x=7;x<=36;x++)if(g[GROUND][x]==='.')g[GROUND][x]='S';}
+function draw(svg,g,dy){let s='';g.forEach((row,y)=>row.forEach((c,x)=>{if(c==='.')return;s+=`<rect x="${x}" y="${c==='S'?y:y+dy}" width="1.03" height="1.03" fill="${PAL[c]}"/>`;}));svg.innerHTML=s;}
+const FR={
+  run:[0,1,2,3].map(p=>()=>{const g=build({phase:p,tail:p%2});shadow(g);return[g,p%2===1?-1:0];}),
+  sit:Array.from({length:18},(_,i)=>()=>{const g=build({sit:true,blink:i===9||i===10});if(i<12)addZ(g,i%6);shadow(g);return[g,0];}),
+  happy:[0,-2,-4,-5,-5,-4,-2,0,0].map((d,i)=>()=>{const g=build({happy:true,tuck:d<0,tail:i%2});addStars(g,i%2===0);shadow(g);return[g,d];}),
+  sad:Array.from({length:8},(_,i)=>()=>{const g=build({headDrop:2,tear:i<5?i:null,tail:-1});shadow(g);return[g,0];})};
+const SPEED={run:120,sit:230,happy:95,sad:240};
+const ICONS={
+  sit:["........",".PP..PP.",".PP..PP.",".PP..PP.",".PP..PP.",".PP..PP.",".PP..PP.","........"],
+  sad:["...YY...","..YYYY..","..YKKY..",".YYKKYY.",".YYKKYY.","YYYYYYYY","YYYKKYYY","YYYYYYYY"],
+  happy:["........",".......A","......AA",".A...AA.",".AA.AA..","..AAA...","...A....","........"]};
+const TEXT={sit:['Пауза','#185FA5'],sad:['Ошибки: 2','#854F0B'],happy:['Готово!','#3B6D11']};
+let mode='icon';
+function bubbleSVG(state,scale){const icon=ICONS[state],[txt,col]=TEXT[state];const showI=mode!=='text',showT=mode!=='icon';const tw=showT?Math.ceil(txt.length*3.9):0;const w=3+(showI?8:0)+(showI&&showT?2:0)+tw+3,h=12;
+  let s='';const r=(x,y,c)=>{s+=`<rect x="${x}" y="${y}" width="1.03" height="1.03" fill="${c}"/>`;};
+  for(let x=1;x<w-1;x++){r(x,0,PAL.K);r(x,h-1,PAL.K);}for(let y=1;y<h-1;y++){r(0,y,PAL.K);r(w-1,y,PAL.K);}
+  s+=`<rect x="1" y="1" width="${w-2}" height="${h-2}" fill="${PAL.W}"/>`;
+  const tx=4;r(tx,h-1,PAL.W);r(tx+1,h-1,PAL.W);r(tx-1,h,PAL.K);r(tx,h,PAL.W);r(tx+1,h,PAL.K);r(tx,h+1,PAL.K);
+  let cx=3;if(showI){icon.forEach((row,y)=>row.split('').forEach((c,x)=>{if(c!=='.')r(cx+x,2+y,PAL[c]);}));cx+=8+(showT?2:0);}
+  if(showT)s+=`<text x="${cx}" y="8.1" font-family="'Press Start 2P',monospace" font-size="4" fill="${col}">${txt}</text>`;
+  return `<svg class="px" viewBox="0 0 ${w} ${h+2}" width="${w*scale}" height="${(h+2)*scale}">${s}</svg>`;}
+function setBubble(el,state,scale){if(state==='run'){el.innerHTML='';return;}el.innerHTML=bubbleSVG(state,scale);el.classList.remove('idle','pop');void el.offsetWidth;el.classList.add('pop');setTimeout(()=>{el.classList.remove('pop');el.classList.add('idle');},300);}
+const cardBubs=[...document.querySelectorAll('.bub[data-for]')];
+function placeCards(){cardBubs.forEach(el=>{el.style.left='calc(50% + 10px)';el.style.bottom='100px';setBubble(el,el.dataset.for,3);});}
+const anims=[...document.querySelectorAll('svg.anim')].map(svg=>({svg,s:svg.dataset.s,f:0,t:0}));
+const mov=document.getElementById('mov'),movbub=document.getElementById('movbub');const live={svg:mov,s:'run',f:0,t:0};anims.push(live);
+let last=performance.now();
+function tick(now){const dt=Math.min(100,now-last);last=now;anims.forEach(a=>{a.t+=dt;if(a.t>=SPEED[a.s]){a.t=0;a.f=(a.f+1)%FR[a.s].length;}const [g,dy]=FR[a.s][a.f]();draw(a.svg,g,dy);});requestAnimationFrame(tick);}
+requestAnimationFrame(tick);
+const fill=document.getElementById('fill'),lbl=document.getElementById('lbl'),pct=document.getElementById('pct'),wrap=document.getElementById('movwrap');
+const sbtn=[...document.querySelectorAll('.b[data-s]')],mbtn=[...document.querySelectorAll('.b[data-m]')];let p=0;
+function show(){const v=Math.round(p);fill.style.width=v+'%';wrap.style.left=v+'%';pct.textContent=v+' %';const n=Math.round(p*15/100),s=live.s;
+lbl.textContent=s==='run'?'Качается: '+n+' из 15':s==='sit'?'Пауза: '+n+' из 15':s==='happy'?'Готово: 15 из 15':'Готово с ошибками: '+n+' из 15, ошибок 2';}
+function setS(s){live.s=s;live.f=0;sbtn.forEach(b=>b.classList.toggle('on',b.dataset.s===s));if(s==='happy')p=100;if(s==='run'&&p>=100)p=0;setBubble(movbub,s,2);show();}
+sbtn.forEach(b=>b.addEventListener('click',()=>setS(b.dataset.s)));
+mbtn.forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.m;mbtn.forEach(x=>x.classList.toggle('on',x===b));placeCards();setBubble(movbub,live.s,2);}));
+setInterval(()=>{if(live.s!=='run')return;p+=0.5;if(p>=100){p=100;setS('happy');setTimeout(()=>{if(live.s==='happy'){p=0;setS('run');}},2600);}show();},60);
+show();
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(placeCards);
+placeCards();
+const FACE=["................","..LL........LL..",".LKKL.LWWL.LKKL.",".LKKKLWWWWLKKKL.",".LKKKKWWWWKKKKL.","LWKKKKWWWWKKKKWL","LWWKKKWWWWKKKWWL","LWWKKKWWWWKKKWWL","LWWKIKKWWKKIKWWL","LWWKKKKWWKKKKWWL",".LWWKKKWWKKKWWL.",".LWWWKKWWKKWWWL.","..LWWWKWWKWWWL..","...LWWWWWWWWL...","....LWKKKKWL....",".....LKKKKL....."];
+document.querySelectorAll('svg.ico').forEach(svg=>{let s='<rect x="0" y="0" width="20" height="20" rx="3" fill="#2C2C2A"/>';FACE.forEach((r,y)=>r.split('').forEach((c,x)=>{if(c!=='.')s+=`<rect x="${x+2}" y="${y+2}" width="1.03" height="1.03" fill="${PAL[c]}"/>`;}));svg.innerHTML=s;});
+</script>
+</body>
+</html>
