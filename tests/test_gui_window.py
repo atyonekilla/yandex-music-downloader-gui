@@ -58,10 +58,10 @@ def test_button_roles(window: MainWindow) -> None:
 
 
 def test_buttons_not_disabled_but_explain(window: MainWindow, qtbot, no_message_boxes) -> None:
-    for button in (window.download_button, window.account_button, window.cancel_button):
+    for button in (window.download_button, window.cancel_button):
         assert button.isEnabled()
         qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
-    assert len(no_message_boxes) == 3 and "4.2" in no_message_boxes[0]
+    assert len(no_message_boxes) == 2 and "4.4" in no_message_boxes[0]
 
 
 def test_browse_saves_folder(window: MainWindow, settings_file: Path, tmp_path: Path) -> None:

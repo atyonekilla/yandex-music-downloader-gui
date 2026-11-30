@@ -1,18 +1,19 @@
-"""Главное окно (шаг 4.1 — каркас без сети).
+"""Главное окно.
 
 Раскладка по утверждённому макету: шапка с аккаунтом и ⚙, ссылка, предпросмотр
 (обложка, название), папка, качество, потоки, «Скачать», вкладки с таблицей треков,
 полоса прогресса с барсуком, «Отмена» и «Повторить ошибки».
 
-Вход, предпросмотр и загрузка появятся в шагах 4.2–4.4; сейчас эти кнопки
-показывают подсказку. Временное меню «Барсук» переключает его состояния.
+Вход (4.2): кнопка аккаунта в шапке, токен в хранилище Windows, проверка при запуске.
+Предпросмотр и загрузка появятся в шагах 4.3–4.4; сейчас эти кнопки показывают
+подсказку. Временное меню «Барсук» переключает его состояния.
 """
 
 import base64
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
-from PySide6.QtGui import QAction, QStandardItemModel
+from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableView,
@@ -32,25 +34,41 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..services.auth import AuthBackend, MemoryTokenStore, Session, TokenStorageError
+from ..services.client import AuthError
 from ..services.downloader import MAX_WORKERS
 from ..services.jobs import QUALITIES
 from .badger import BadgerProgress, BadgerState, app_icon
+from .login_dialog import LoginDialog
 from .settings import QUALITY_LABELS, Settings, save_settings
 from .theme import Colors, current_colors
+from .workers import TaskRunner
 
 APP_TITLE = "Yandex Music Downloader"
 DEFAULT_SIZE = (900, 640)
 MIN_SIZE = (760, 520)
 COVER_SIZE = 116
 TRACK_COLUMNS = ["#", "Трек", "Исполнитель", "Статус", "Размер"]
-NOT_YET = "Появится на следующих шагах: вход — 4.2, предпросмотр — 4.3, загрузка — 4.4."
+NOT_YET = "Появится на следующих шагах: предпросмотр — 4.3, загрузка — 4.4."
+NO_PLUS_HINT = "Без Плюса FLAC недоступен: скачается лучшее доступное качество"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, settings: Settings, settings_file: Path | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        settings_file: Path | None = None,
+        auth: AuthBackend | None = None,
+    ) -> None:
         super().__init__()
         self.settings = settings
         self.settings_file = settings_file
+        # По умолчанию — хранилище в памяти: окно без параметров не трогает систему.
+        self.auth = auth or AuthBackend(MemoryTokenStore())
+        self.runner = TaskRunner(self)
+        self.session: Session | None = None
+        self.login_dialog: LoginDialog | None = None
+        self._offline = False
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(app_icon())
         self.setMinimumSize(*MIN_SIZE)
@@ -72,6 +90,7 @@ class MainWindow(QMainWindow):
         self._demo_timer = QTimer(self)
         self._demo_timer.setInterval(60)
         self._demo_timer.timeout.connect(self._demo_step)
+        self.check_saved_login()
 
     # --- построение ---------------------------------------------------------------
 
@@ -81,9 +100,19 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(16, 10, 16, 10)
         row.addWidget(QLabel(APP_TITLE, objectName="appTitle"))
         row.addStretch(1)
+        self.account_note = QLabel("", objectName="accountNote")
+        self.account_note.hide()
         self.account_button = QPushButton("Войти", objectName="accountButton")
-        self.account_button.setToolTip("Вход через Яндекс появится в шаге 4.2")
-        self.account_button.clicked.connect(self._not_yet)
+        self.account_button.clicked.connect(self._account_clicked)
+        self.account_menu = QMenu(self)
+        self.account_info_action = self.account_menu.addAction("")
+        self.account_info_action.setEnabled(False)
+        self.account_plus_action = self.account_menu.addAction("")
+        self.account_plus_action.setEnabled(False)
+        self.account_menu.addSeparator()
+        self.logout_action = self.account_menu.addAction("Выйти")
+        self.logout_action.triggered.connect(self.logout)
+        row.addWidget(self.account_note)
         self.settings_button = QPushButton("⚙", objectName="settingsButton")
         self.settings_button.setToolTip("Настройки")
         self.settings_button.setFixedWidth(40)
@@ -224,6 +253,119 @@ class MainWindow(QMainWindow):
                 lambda _=False, m=mode: self.set_bubble_mode(m)
             )
 
+    # --- аккаунт --------------------------------------------------------------------
+
+    def check_saved_login(self) -> None:
+        """Проверяет сохранённый токен в фоне (при запуске и по «Нет связи»)."""
+        try:
+            token = self.auth.store.load()
+        except TokenStorageError:
+            self._show_account(None, note="Хранилище Windows недоступно")
+            return
+        if not token:
+            self._show_account(None)
+            return
+        self.account_button.setMenu(None)
+        self.account_button.setText("Проверка входа…")
+        self.account_button.setEnabled(False)
+        self.account_button.setToolTip("")
+        self.runner.start(
+            lambda _task: self.auth.connect(token),
+            on_done=self._login_succeeded,
+            on_failed=self._saved_login_failed,
+        )
+
+    def _saved_login_failed(self, exc: Exception) -> None:
+        if isinstance(exc, AuthError):
+            self._forget_token()
+            self._show_account(None, note="Вход устарел — войдите снова")
+            return
+        # Нет сети или Яндекс не ответил: токен не трогаем, даём проверить снова.
+        self._show_account(None)
+        self._offline = True
+        self.account_button.setText("Нет связи ↻")
+        self.account_button.setToolTip(f"Нажмите, чтобы проверить снова.\n{exc}")
+
+    def _account_clicked(self) -> None:
+        if self.session is not None:
+            return  # у кнопки меню, Qt откроет его сам
+        if self._offline:
+            self.check_saved_login()
+        else:
+            self.show_login()
+
+    def show_login(self) -> None:
+        self.login_dialog = LoginDialog(self.auth, self.runner, self)
+        self.login_dialog.accepted.connect(self._login_dialog_accepted)
+        self.login_dialog.finished.connect(self._login_dialog_closed)
+        self.login_dialog.open()
+        self.login_dialog.start()
+
+    def _login_dialog_accepted(self) -> None:
+        session = self.login_dialog.session if self.login_dialog else None
+        if session is None:
+            return
+        note = None
+        try:
+            self.auth.store.save(session.token)
+        except TokenStorageError:
+            note = "Вход не сохранён: хранилище Windows недоступно"
+        self._login_succeeded(session, note=note)
+
+    def _login_dialog_closed(self, _result: int) -> None:
+        if self.login_dialog is not None:
+            self.login_dialog.deleteLater()
+            self.login_dialog = None
+
+    def _login_succeeded(self, session: Session, note: str | None = None) -> None:
+        self.session = session
+        self._show_account(session, note=note)
+
+    def logout(self) -> None:
+        self._forget_token()
+        self.session = None
+        self._show_account(None)
+
+    def _forget_token(self) -> None:
+        try:
+            self.auth.store.clear()
+        except TokenStorageError:
+            pass  # хранилище недоступно — там и так ничего не прочитать
+
+    def _show_account(self, session: Session | None, note: str | None = None) -> None:
+        self._offline = False
+        button = self.account_button
+        button.setEnabled(True)
+        no_plus = False
+        if session is None:
+            button.setMenu(None)
+            button.setText("Войти")
+            button.setToolTip("Вход через Яндекс")
+        else:
+            acc = session.account
+            no_plus = not acc.has_plus
+            button.setText(f"{acc.name} · Плюс" if acc.has_plus else acc.name)
+            button.setToolTip("")
+            self.account_info_action.setText(f"{acc.name} ({acc.login})" if acc.login else acc.name)
+            self.account_plus_action.setText(
+                "Плюс: есть" if acc.has_plus else "Плюс: нет — FLAC недоступен"
+            )
+            button.setMenu(self.account_menu)
+            if no_plus and note is None:
+                note = "Без Плюса"
+        self._set_lossless_hint(no_plus)
+        if note:
+            self.account_note.setText(note)
+            self.account_note.setToolTip(NO_PLUS_HINT if note == "Без Плюса" else "")
+            self.account_note.show()
+        else:
+            self.account_note.hide()
+
+    def _set_lossless_hint(self, no_plus: bool) -> None:
+        item = self.quality_combo.model().item(QUALITIES.index("lossless"))
+        if isinstance(item, QStandardItem):
+            item.setToolTip(NO_PLUS_HINT if no_plus else "")
+
     # --- барсук -------------------------------------------------------------------
 
     def show_badger(self, state: BadgerState) -> None:
@@ -296,6 +438,9 @@ class MainWindow(QMainWindow):
         self.restoreGeometry(QByteArray(raw))
 
     def closeEvent(self, event) -> None:  # noqa: N802 — имя метода Qt
+        if self.login_dialog is not None:
+            self.login_dialog.reject()
+        self.runner.shutdown()
         self.settings.window_geometry = base64.b64encode(bytes(self.saveGeometry())).decode()
         self._save()
         super().closeEvent(event)

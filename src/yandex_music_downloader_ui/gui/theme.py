@@ -88,6 +88,17 @@ QMainWindow, QDialog, #central {{ background: {c.window}; }}
 #muted, QLabel[muted="true"] {{ color: {c.text2}; }}
 #sourceTitle {{ font-size: 12pt; font-weight: 600; }}
 #cover {{ background: {c.neutral_bg}; border-radius: 8px; color: {c.muted}; }}
+#accountNote {{
+    background: {c.warning_bg}; color: {c.warning_text}; border: 1px solid {c.warning_border};
+    border-radius: 10px; padding: 2px 10px; font-size: 9pt;
+}}
+#loginCode {{
+    font-family: "Consolas", "Cascadia Mono", monospace; font-size: 26pt; font-weight: 600;
+    letter-spacing: 4px; padding: 10px; background: {c.neutral_bg}; border-radius: 8px;
+}}
+#loginError {{ color: {c.danger_text}; }}
+#linkButton {{ border: none; background: transparent; color: {c.accent_text}; padding: 2px 0; }}
+#linkButton:hover {{ text-decoration: underline; background: transparent; }}
 
 QLineEdit, QComboBox {{
     background: {c.field}; border: 1px solid {c.border_strong}; border-radius: 6px;
