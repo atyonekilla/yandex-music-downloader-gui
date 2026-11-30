@@ -18,7 +18,11 @@ dependencies = [
 dev = [
     "ruff",
     "pytest",
+    "pytest-qt",
 ]
+
+[project.gui-scripts]
+yandex-music-downloader-ui = "yandex_music_downloader_ui.gui.app:main"
 
 # Старый код (ymd/) не входит в пакет: он оставлен как справочник
 # и будет удалён, когда заработает новое окно.
@@ -27,6 +31,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+qt_api = "pyside6"
 
 [tool.ruff]
 line-length = 100
