@@ -103,6 +103,17 @@ QLineEdit[error="true"]:focus {{ border: 2px solid {c.danger}; padding: 4px 8px;
 #linkButton {{ border: none; background: transparent; color: {c.accent_text}; padding: 2px 0; }}
 #linkButton:hover {{ text-decoration: underline; background: transparent; }}
 
+#jobScroll, #jobContainer {{ background: transparent; }}
+#jobRow {{ background: {c.panel}; border: 1px solid {c.border}; border-radius: 8px; }}
+#jobRow:hover {{ border-color: {c.border_strong}; }}
+#jobRow QLabel {{ background: transparent; }}
+#jobRow #jobCover {{ background: {c.neutral_bg}; border-radius: 6px; }}
+#jobTitle {{ font-weight: 600; }}
+#jobProgress {{ font-weight: 600; }}
+#jobRow #jobWarning {{ color: {c.warning_text}; font-size: 9pt; }}
+#jobRow QPushButton {{ padding: 3px 12px; }}
+#jobRow QPushButton[role="primary"] {{ padding: 3px 14px; }}
+
 QLineEdit, QComboBox {{
     background: {c.field}; border: 1px solid {c.border_strong}; border-radius: 6px;
     padding: 5px 9px; selection-background-color: {c.accent}; selection-color: {c.on_accent};

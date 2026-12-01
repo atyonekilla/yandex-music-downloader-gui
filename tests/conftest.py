@@ -5,3 +5,13 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_real_app_data(tmp_path_factory, monkeypatch):
+    """База заданий и прочие файлы программы — во временной папке, не в настоящей."""
+    base = tmp_path_factory.mktemp("appdata")
+    monkeypatch.setenv("APPDATA", str(base))
+    monkeypatch.setenv("XDG_DATA_HOME", str(base))

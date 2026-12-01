@@ -77,6 +77,35 @@ class DownloadController(QObject):
     def find_existing(self, target: Target, folder: Path) -> Job | None:
         return self.store.find_job(target, folder)
 
+    # --- списки заданий (вкладки «Незавершённые» и «История») ------------------------
+
+    def unfinished_jobs(self) -> list[Job]:
+        return self.store.unfinished_jobs()
+
+    def finished_jobs(self) -> list[Job]:
+        return self.store.finished_jobs()
+
+    def job_folder(self, job: Job) -> Path:
+        """Папка, где лежат треки задания: «…\\Исполнитель\\Альбом»."""
+        return job.folder / self.store.job_dir(job.id)
+
+    def delete_job(self, job_id: int) -> None:
+        """Только запись о задании; файлы остаются. Качающееся задание не удаляем."""
+        if self.busy and self.job is not None and self.job.id == job_id:
+            return
+        self.store.delete_job(job_id)
+        if self.job is not None and self.job.id == job_id:
+            self.job = None  # «Повторить ошибки» для удалённого задания уже не сработает
+
+    def clear_history(self) -> int:
+        count = self.store.clear_finished()
+        if self.job is not None and not self.busy:
+            try:
+                self.store.job(self.job.id)
+            except JobStoreError:
+                self.job = None
+        return count
+
     def start_new(
         self,
         client: Any,

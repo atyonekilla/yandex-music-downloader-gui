@@ -9,6 +9,8 @@
 клик по обложке или названию открывает страницу на music.yandex.ru.
 Загрузка (4.4): «Скачать» → список треков → задание → загрузчик в фоне; таблица
 треков, барсук, «Отмена», «Повторить ошибки», «Продолжить?» для начатого задания.
+Задания (4.5): вкладки «Незавершённые» («Продолжить», «Удалить») и «История»
+(«Открыть папку», «Удалить», «Очистить историю»). Файлы на диске не удаляются.
 Временное меню «Барсук» (до 4.7) во время настоящей загрузки неактивно.
 """
 
@@ -30,7 +32,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFileDialog,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -52,6 +53,7 @@ from ..services.downloader import AUTH_STOPPED, MAX_WORKERS, JobFinished, TrackS
 from ..services.jobs import QUALITIES, Job, JobStoreError, JobTrack, TrackStatus
 from .badger import BadgerProgress, BadgerState, app_icon
 from .download import DownloadController, Phase
+from .jobs_view import ROW_COVER_RADIUS, ROW_COVER_SIZE, CoverCache, JobList, ListMode
 from .login_dialog import LoginDialog
 from .preview import LinkPreview, PreviewState, PreviewStatus, describe
 from .settings import QUALITY_LABELS, Settings, save_settings
@@ -73,6 +75,9 @@ EMPTY_SUBTITLE = "На альбом, плейлист, «Мне нравится
 OPEN_HINT = "Открыть на music.yandex.ru"
 SHUTDOWN_WAIT_MS = 60_000  # сколько ждать начатые треки при закрытии окна
 NO_PLUS_HINT = "Без Плюса FLAC недоступен: скачается лучшее доступное качество"
+UNFINISHED_TAB = "Незавершённые"
+DOWNLOAD_INDEX, UNFINISHED_INDEX, HISTORY_INDEX = 0, 1, 2
+FILES_STAY = "Скачанные файлы останутся на диске."
 
 
 class MainWindow(QMainWindow):
@@ -111,6 +116,8 @@ class MainWindow(QMainWindow):
         self._shown_target = None  # чья загрузка сейчас в таблице
         self._account_enabled = True
         self._failed_message = ""
+        self.covers = CoverCache(self.runner, parent=self)
+        self.covers.loaded.connect(self._job_cover_loaded)
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(app_icon())
         self.setMinimumSize(*MIN_SIZE)
@@ -133,6 +140,7 @@ class MainWindow(QMainWindow):
         self._demo_timer.setInterval(60)
         self._demo_timer.timeout.connect(self._demo_step)
         self._update_controls()
+        self.refresh_jobs()
         self.check_saved_login()
 
     # --- построение ---------------------------------------------------------------
@@ -260,9 +268,19 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(16, 0, 16, 0)
         lay.addWidget(self.track_table)
         self.tabs.addTab(wrap, "Загрузка")
-        self.tabs.addTab(_placeholder("Незавершённые задания появятся в шаге 4.5"), "Незавершённые")
-        self.tabs.addTab(_placeholder("История появится в шаге 4.5"), "История")
+        self.unfinished_list = JobList(ListMode.UNFINISHED)
+        self.unfinished_list.primary_requested.connect(self.continue_job)
+        self.unfinished_list.delete_requested.connect(self.delete_job)
+        self.history_list = JobList(ListMode.HISTORY)
+        self.history_list.primary_requested.connect(self.open_job_folder)
+        self.history_list.delete_requested.connect(self.delete_job)
+        self.history_list.clear_requested.connect(self.clear_history)
+        for job_list in (self.unfinished_list, self.history_list):
+            job_list.set_cover_maker(self._job_cover)
+        self.tabs.addTab(self.unfinished_list, UNFINISHED_TAB)
+        self.tabs.addTab(self.history_list, "История")
         self.tabs.setDocumentMode(True)
+        self.tabs.currentChanged.connect(self._tab_changed)
         return self.tabs
 
     def _build_footer(self) -> QWidget:
@@ -385,6 +403,7 @@ class MainWindow(QMainWindow):
         self.session = session
         self._show_account(session, note=note)
         self.preview.set_client(session.client)
+        self._request_job_covers()
 
     def logout(self) -> None:
         self._forget_token()
@@ -596,6 +615,7 @@ class MainWindow(QMainWindow):
         self.track_model.load(tracks, job.folder)
         self.progress.set_state(BadgerState.RUN)
         self._refresh_progress()
+        self.refresh_jobs()
 
     def _download_event(self, event: object) -> None:
         row = self.track_model.apply(event)
@@ -640,8 +660,9 @@ class MainWindow(QMainWindow):
         elif not self._failed_message:
             self.status_label.setText(IDLE_STATUS if total == 0 else f"Пауза: {done} из {total}")
         self._failed_message = ""
-        self.retry_button.setVisible(errors > 0)
+        self.retry_button.setVisible(errors > 0 and self.download.job is not None)
         self._update_controls()
+        self.refresh_jobs()
 
     def _download_failed(self, message: str) -> None:
         self._failed_message = message
@@ -671,6 +692,8 @@ class MainWindow(QMainWindow):
         self.account_button.setEnabled(self._account_enabled and not busy)
         self.cancel_button.setEnabled(self.download.phase in (Phase.LISTING, Phase.DOWNLOADING))
         self.debug_menu.setEnabled(not busy)
+        self.unfinished_list.set_enabled(not busy)
+        self.history_list.set_enabled(not busy)
         if busy:
             self.retry_button.hide()
 
@@ -693,6 +716,136 @@ class MainWindow(QMainWindow):
             process.startDetached()
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    # --- задания: «Незавершённые» и «История» -----------------------------------------
+
+    def refresh_jobs(self) -> None:
+        """Перечитывает оба списка из базы и число в заголовке вкладки."""
+        try:
+            unfinished = self.download.unfinished_jobs()
+            history = self.download.finished_jobs()
+            folders = {job.id: self.download.job_folder(job) for job in unfinished + history}
+        except (JobStoreError, sqlite3.Error, OSError) as exc:
+            text = f"База заданий недоступна: {exc}"
+            self.unfinished_list.show_error(text)
+            self.history_list.show_error(text)
+            self.tabs.setTabText(UNFINISHED_INDEX, UNFINISHED_TAB)
+            return
+        job = self.download.job
+        active = job.id if self.download.busy and job is not None else None
+        self.unfinished_list.set_jobs(unfinished, folders, active)
+        self.history_list.set_jobs(history, folders, None)
+        count = f" ({len(unfinished)})" if unfinished else ""
+        self.tabs.setTabText(UNFINISHED_INDEX, UNFINISHED_TAB + count)
+        self._request_job_covers()
+
+    def _tab_changed(self, index: int) -> None:
+        if index in (UNFINISHED_INDEX, HISTORY_INDEX):
+            self.refresh_jobs()  # во время загрузки — свежие цифры
+
+    def continue_job(self, job: Job) -> None:
+        if self.download.busy:
+            return
+        if self.session is None:
+            self.tabs.setCurrentIndex(DOWNLOAD_INDEX)
+            self._hint("Чтобы продолжить, войдите")
+            return
+        # Поля показывают, что качается: ссылка, папка и качество задания.
+        self._shown_target = job.target
+        self.link_edit.setText(job.target.web_url)
+        self.folder_edit.setText(str(job.folder))
+        self._folder_edited()
+        if job.quality in QUALITIES:
+            self.quality_combo.setCurrentIndex(QUALITIES.index(job.quality))
+        self.tabs.setCurrentIndex(DOWNLOAD_INDEX)
+        self.track_model.clear()
+        self.retry_button.hide()
+        self.progress.set_value(0.0)
+        self.progress.set_state(BadgerState.RUN)
+        try:
+            self.download.resume(self.session.client, job, self.settings.workers)
+        except (JobStoreError, sqlite3.Error, OSError) as exc:
+            self.status_label.setText(f"Не получилось продолжить: {exc}")
+            self.refresh_jobs()
+
+    def delete_job(self, job: Job) -> None:
+        if self.download.busy:
+            return
+        if not self._confirm(f"Удалить задание «{job.title}»?", FILES_STAY):
+            return
+        try:
+            self.download.delete_job(job.id)
+        except (JobStoreError, sqlite3.Error, OSError) as exc:
+            self.status_label.setText(f"Не получилось удалить: {exc}")
+        if self.download.job is None:
+            self.retry_button.hide()
+        self.refresh_jobs()
+
+    def clear_history(self) -> None:
+        if self.download.busy or not self.history_list.rows:
+            return
+        if not self._confirm("Очистить историю?", FILES_STAY):
+            return
+        try:
+            self.download.clear_history()
+        except (JobStoreError, sqlite3.Error, OSError) as exc:
+            self.status_label.setText(f"Не получилось очистить историю: {exc}")
+        if self.download.job is None:
+            self.retry_button.hide()
+        self.refresh_jobs()
+
+    def open_job_folder(self, job: Job) -> None:
+        try:
+            folder = self.download.job_folder(job)
+        except (JobStoreError, sqlite3.Error, OSError):
+            folder = job.folder
+        if not folder.is_dir():
+            folder = job.folder  # альбомную папку переименовали — откроем общую
+        if not folder.is_dir():
+            self._notify(f"Папка не найдена: {folder}")
+            return
+        self.open_folder(folder)
+
+    def open_folder(self, path: Path) -> None:
+        """Отдельный метод, чтобы в тестах не открывать Проводник."""
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _confirm(self, text: str, informative: str) -> bool:
+        """Вопрос «Удалить / Отмена». Отдельный метод, чтобы подменить в тестах."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_TITLE)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(text)
+        box.setInformativeText(informative)
+        yes = box.addButton("Удалить", QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _notify(self, text: str) -> None:
+        """Короткое сообщение. Отдельный метод, чтобы подменить в тестах."""
+        QMessageBox.information(self, APP_TITLE, text)
+
+    def _request_job_covers(self) -> None:
+        client = self.session.client if self.session else None
+        for job_list in (self.unfinished_list, self.history_list):
+            for row in job_list.rows:
+                if row.job.cover_url:
+                    self.covers.request(client, row.job.cover_url)
+
+    def _job_cover(self, url: str) -> QPixmap | None:
+        data = self.covers.get(url)
+        pixmap = QPixmap()
+        if data is None or not pixmap.loadFromData(data):
+            return None
+        return _rounded(pixmap, ROW_COVER_SIZE, ROW_COVER_RADIUS)
+
+    def _job_cover_loaded(self, url: str, _data: bytes) -> None:
+        pixmap = self._job_cover(url)
+        if pixmap is not None:
+            self.unfinished_list.set_cover(url, pixmap)
+            self.history_list.set_cover(url, pixmap)
 
     # --- барсук -------------------------------------------------------------------
 
@@ -840,14 +993,6 @@ def _muted(text: str) -> QLabel:
     label = QLabel(text, objectName="muted")
     label.setMinimumWidth(60)
     return label
-
-
-def _placeholder(text: str) -> QWidget:
-    w = QFrame()
-    lay = QVBoxLayout(w)
-    label = QLabel(text, objectName="muted", alignment=Qt.AlignmentFlag.AlignCenter)
-    lay.addWidget(label)
-    return w
 
 
 def _status_text(state: BadgerState, value: float) -> str:

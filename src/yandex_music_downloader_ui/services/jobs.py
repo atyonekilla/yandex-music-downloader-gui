@@ -300,6 +300,32 @@ class JobStore:
     def all_jobs(self) -> list[Job]:
         return self._jobs_where("1 = 1", ())
 
+    def finished_jobs(self) -> list[Job]:
+        """История: полностью скачанные задания, сначала новые."""
+        return self._jobs_where("state = ?", (JobState.FINISHED.value,))
+
+    def clear_finished(self) -> int:
+        """Очистить историю. Незавершённые задания не трогает. Возвращает число удалённых."""
+        with self._tx() as conn:
+            cur = conn.execute("DELETE FROM jobs WHERE state = ?", (JobState.FINISHED.value,))
+            return cur.rowcount
+
+    def job_dir(self, job_id: int) -> PurePath:
+        """Общая папка треков задания относительно его папки (альбом, плейлист).
+
+        Для одного альбома — «Исполнитель/Альбом»; если треки разбросаны по разным
+        альбомам — их общая часть пути (может быть пустой).
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT rel_path FROM tracks WHERE job_id = ?", (job_id,)
+            ).fetchall()
+        parents = [PurePath(r[0]).parent.as_posix() for r in rows]
+        if not parents:
+            return PurePath()
+        common = os.path.commonpath(parents)
+        return PurePath(common if common not in ("", ".") else "")
+
     def tracks(self, job_id: int) -> list[JobTrack]:
         with self._lock:
             rows = self._conn.execute(
