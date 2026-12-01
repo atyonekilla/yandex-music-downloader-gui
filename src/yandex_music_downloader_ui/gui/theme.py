@@ -102,7 +102,14 @@ QLineEdit[error="true"] {{ border: 1px solid {c.danger}; }}
 QLineEdit[error="true"]:focus {{ border: 2px solid {c.danger}; padding: 4px 8px; }}
 #linkButton {{ border: none; background: transparent; color: {c.accent_text}; padding: 2px 0; }}
 #linkButton:hover {{ text-decoration: underline; background: transparent; }}
+#fieldButton {{
+    border: none; background: transparent; color: {c.accent_text}; padding: 2px 0 4px 0;
+    min-height: 18px; font-family: "Consolas", "Cascadia Mono", monospace;
+}}
+#fieldButton:hover {{ text-decoration: underline; background: transparent; }}
 
+#sectionTitle {{ font-size: 11pt; font-weight: 600; }}
+#templateExample {{ color: {c.text2}; font-family: "Consolas", "Cascadia Mono", monospace; }}
 #jobScroll, #jobContainer {{ background: transparent; }}
 #jobRow {{ background: {c.panel}; border: 1px solid {c.border}; border-radius: 8px; }}
 #jobRow:hover {{ border-color: {c.border_strong}; }}

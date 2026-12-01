@@ -11,6 +11,7 @@
 треков, барсук, «Отмена», «Повторить ошибки», «Продолжить?» для начатого задания.
 Задания (4.5): вкладки «Незавершённые» («Продолжить», «Удалить») и «История»
 («Открыть папку», «Удалить», «Очистить историю»). Файлы на диске не удаляются.
+Настройки (4.6): ⚙ — шаблоны путей с проверкой и примером, облачко барсука.
 Временное меню «Барсук» (до 4.7) во время настоящей загрузки неактивно.
 """
 
@@ -50,13 +51,14 @@ from PySide6.QtWidgets import (
 from ..services.auth import AuthBackend, MemoryTokenStore, Session, TokenStorageError
 from ..services.client import AuthError
 from ..services.downloader import AUTH_STOPPED, MAX_WORKERS, JobFinished, TrackStarted
-from ..services.jobs import QUALITIES, Job, JobStoreError, JobTrack, TrackStatus
+from ..services.jobs import QUALITIES, Job, JobStoreError, JobTrack, TrackStatus, default_db_path
 from .badger import BadgerProgress, BadgerState, app_icon
 from .download import DownloadController, Phase
 from .jobs_view import ROW_COVER_RADIUS, ROW_COVER_SIZE, CoverCache, JobList, ListMode
 from .login_dialog import LoginDialog
 from .preview import LinkPreview, PreviewState, PreviewStatus, describe
 from .settings import QUALITY_LABELS, Settings, save_settings
+from .settings_dialog import SettingsDialog
 from .theme import Colors, current_colors
 from .track_model import RowState, TrackTableModel
 from .workers import TaskRunner
@@ -66,7 +68,6 @@ DEFAULT_SIZE = (900, 640)
 MIN_SIZE = (760, 520)
 COVER_SIZE = 116
 COVER_RADIUS = 8
-NOT_YET = "Появится в следующих шагах."
 IDLE_STATUS = "Нет загрузки"
 CONTINUE = "continue"
 RESTART = "restart"
@@ -116,6 +117,7 @@ class MainWindow(QMainWindow):
         self._shown_target = None  # чья загрузка сейчас в таблице
         self._account_enabled = True
         self._failed_message = ""
+        self.settings_dialog: SettingsDialog | None = None
         self.covers = CoverCache(self.runner, parent=self)
         self.covers.loaded.connect(self._job_cover_loaded)
         self.setWindowTitle(APP_TITLE)
@@ -167,7 +169,7 @@ class MainWindow(QMainWindow):
         self.settings_button = QPushButton("⚙", objectName="settingsButton")
         self.settings_button.setToolTip("Настройки")
         self.settings_button.setFixedWidth(40)
-        self.settings_button.clicked.connect(self._not_yet)
+        self.settings_button.clicked.connect(self.open_settings)
         row.addWidget(self.account_button)
         row.addWidget(self.settings_button)
         return header
@@ -322,11 +324,6 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         self.demo_action = menu.addAction("Пробежка 0 → 100 %")
         self.demo_action.triggered.connect(self.start_demo)
-        mode_menu = menu.addMenu("Облачко")
-        for mode, name in (("icon", "Значок"), ("text", "Текст"), ("both", "Оба")):
-            mode_menu.addAction(name).triggered.connect(
-                lambda _=False, m=mode: self.set_bubble_mode(m)
-            )
 
     # --- аккаунт --------------------------------------------------------------------
 
@@ -943,8 +940,28 @@ class MainWindow(QMainWindow):
             }
         )
 
-    def _not_yet(self) -> None:
-        QMessageBox.information(self, APP_TITLE, NOT_YET)
+    def open_settings(self) -> None:
+        """⚙: окно настроек. Можно и во время загрузки — текущее задание не меняется."""
+        if self.settings_dialog is not None:
+            self.settings_dialog.raise_()
+            return
+        folder = self.folder_edit.text().strip() or self.settings.folder
+        dialog = SettingsDialog(self.settings, folder, default_db_path().parent, self)
+        dialog.accepted.connect(lambda: self._settings_accepted(dialog))
+        dialog.finished.connect(self._settings_closed)
+        self.settings_dialog = dialog
+        dialog.open()
+
+    def _settings_accepted(self, dialog: SettingsDialog) -> None:
+        values = dialog.values()
+        values.apply_to(self.settings)
+        self.progress.set_bubble_mode(values.bubble_mode)
+        self._save()
+
+    def _settings_closed(self, _result: int) -> None:
+        if self.settings_dialog is not None:
+            self.settings_dialog.deleteLater()
+            self.settings_dialog = None
 
 
 class ClickableLabel(QLabel):

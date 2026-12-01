@@ -156,6 +156,10 @@ class ElidedLabel(QLabel):
         self.setMinimumWidth(160)
         self._elide()
 
+    def set_full_text(self, text: str) -> None:
+        self.full_text = text
+        self._elide()
+
     def resizeEvent(self, event) -> None:  # noqa: N802 — имя метода Qt
         super().resizeEvent(event)
         self._elide()
