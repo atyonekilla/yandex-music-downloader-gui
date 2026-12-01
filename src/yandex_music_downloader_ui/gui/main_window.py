@@ -5,15 +5,25 @@
 полоса прогресса с барсуком, «Отмена» и «Повторить ошибки».
 
 Вход (4.2): кнопка аккаунта в шапке, токен в хранилище Windows, проверка при запуске.
-Предпросмотр и загрузка появятся в шагах 4.3–4.4; сейчас эти кнопки показывают
-подсказку. Временное меню «Барсук» переключает его состояния.
+Предпросмотр (4.3): ссылка проверяется через полсекунды после ввода, ошибки под полем,
+клик по обложке или названию открывает страницу на music.yandex.ru.
+Загрузка появится в шаге 4.4; пока кнопки загрузки показывают подсказку.
+Временное меню «Барсук» переключает его состояния.
 """
 
 import base64
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
-from PySide6.QtGui import QAction, QStandardItem, QStandardItemModel
+from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QDesktopServices,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+    QStandardItem,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -40,6 +50,7 @@ from ..services.downloader import MAX_WORKERS
 from ..services.jobs import QUALITIES
 from .badger import BadgerProgress, BadgerState, app_icon
 from .login_dialog import LoginDialog
+from .preview import LinkPreview, PreviewState, PreviewStatus, describe
 from .settings import QUALITY_LABELS, Settings, save_settings
 from .theme import Colors, current_colors
 from .workers import TaskRunner
@@ -48,8 +59,12 @@ APP_TITLE = "Yandex Music Downloader"
 DEFAULT_SIZE = (900, 640)
 MIN_SIZE = (760, 520)
 COVER_SIZE = 116
+COVER_RADIUS = 8
 TRACK_COLUMNS = ["#", "Трек", "Исполнитель", "Статус", "Размер"]
-NOT_YET = "Появится на следующих шагах: предпросмотр — 4.3, загрузка — 4.4."
+NOT_YET = "Загрузка появится в шаге 4.4."
+EMPTY_TITLE = "Вставьте ссылку"
+EMPTY_SUBTITLE = "На альбом, плейлист, «Мне нравится», артиста или трек"
+OPEN_HINT = "Открыть на music.yandex.ru"
 NO_PLUS_HINT = "Без Плюса FLAC недоступен: скачается лучшее доступное качество"
 
 
@@ -59,6 +74,7 @@ class MainWindow(QMainWindow):
         settings: Settings,
         settings_file: Path | None = None,
         auth: AuthBackend | None = None,
+        preview: LinkPreview | None = None,
     ) -> None:
         super().__init__()
         self.settings = settings
@@ -69,6 +85,12 @@ class MainWindow(QMainWindow):
         self.session: Session | None = None
         self.login_dialog: LoginDialog | None = None
         self._offline = False
+        self._cover_url: str | None = None
+        self.preview = preview or LinkPreview(self.runner)
+        self.preview.setParent(self)
+        self.preview.state_changed.connect(self._show_preview)
+        self.preview.cover_loaded.connect(self._show_cover)
+        self.preview.auth_expired.connect(self._preview_auth_expired)
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(app_icon())
         self.setMinimumSize(*MIN_SIZE)
@@ -128,22 +150,34 @@ class MainWindow(QMainWindow):
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(10)
 
-        grid.addWidget(_muted("Ссылка"), 0, 0)
+        link_label = _muted("Ссылка")
         self.link_edit = QLineEdit(objectName="linkEdit")
         self.link_edit.setPlaceholderText("https://music.yandex.ru/album/20353")
         self.link_edit.setClearButtonEnabled(True)
-        grid.addWidget(self.link_edit, 0, 1, 1, 2)
+        self.link_edit.textChanged.connect(self.preview.set_text)
+        self.link_edit.returnPressed.connect(self.preview.check_now)
+        self.link_message = QLabel("", objectName="linkMessage", wordWrap=True)
+        self.link_message.hide()
+        link_box = QVBoxLayout()
+        link_box.setSpacing(4)
+        link_box.addWidget(self.link_edit)
+        link_box.addWidget(self.link_message)
+        grid.addLayout(link_box, 0, 1, 1, 2)
+        # Подпись на уровне поля, даже когда под полем появляется сообщение.
+        link_label.setFixedHeight(self.link_edit.sizeHint().height())
+        grid.addWidget(link_label, 0, 0, Qt.AlignmentFlag.AlignTop)
 
-        self.cover = QLabel("Обложка", objectName="cover", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.cover = ClickableLabel("Обложка", objectName="cover")
+        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover.setFixedSize(COVER_SIZE, COVER_SIZE)
+        self.cover.clicked.connect(self._open_source_page)
         grid.addWidget(self.cover, 1, 0, 3, 1, Qt.AlignmentFlag.AlignTop)
 
         info = QVBoxLayout()
         info.setSpacing(2)
-        self.source_title = QLabel("Вставьте ссылку", objectName="sourceTitle")
-        self.source_subtitle = QLabel(
-            "На альбом, плейлист, «Мне нравится», артиста или трек", objectName="muted"
-        )
+        self.source_title = ClickableLabel(EMPTY_TITLE, objectName="sourceTitle")
+        self.source_title.clicked.connect(self._open_source_page)
+        self.source_subtitle = QLabel(EMPTY_SUBTITLE, objectName="muted")
         info.addWidget(self.source_title)
         info.addWidget(self.source_subtitle)
         grid.addLayout(info, 1, 1, 1, 2)
@@ -275,6 +309,12 @@ class MainWindow(QMainWindow):
             on_failed=self._saved_login_failed,
         )
 
+    def _preview_auth_expired(self) -> None:
+        """Яндекс отказал при предпросмотре: токен отозван, как при запуске."""
+        self.session = None
+        self.preview.client = None  # сообщение «Вход устарел» под полем оставляем
+        self._saved_login_failed(AuthError("Токен недействителен"))
+
     def _saved_login_failed(self, exc: Exception) -> None:
         if isinstance(exc, AuthError):
             self._forget_token()
@@ -320,11 +360,13 @@ class MainWindow(QMainWindow):
     def _login_succeeded(self, session: Session, note: str | None = None) -> None:
         self.session = session
         self._show_account(session, note=note)
+        self.preview.set_client(session.client)
 
     def logout(self) -> None:
         self._forget_token()
         self.session = None
         self._show_account(None)
+        self.preview.set_client(None)
 
     def _forget_token(self) -> None:
         try:
@@ -365,6 +407,65 @@ class MainWindow(QMainWindow):
         item = self.quality_combo.model().item(QUALITIES.index("lossless"))
         if isinstance(item, QStandardItem):
             item.setToolTip(NO_PLUS_HINT if no_plus else "")
+
+    # --- предпросмотр -------------------------------------------------------------------
+
+    def _show_preview(self, state: PreviewState) -> None:
+        status = state.status
+        ready = status is PreviewStatus.READY
+        if status is not PreviewStatus.READY or self._cover_url != state.info.cover_url:
+            self._reset_cover()
+        if ready:
+            self.source_title.setText(state.info.title)
+            self.source_subtitle.setText(describe(state.info))
+            self._cover_url = state.info.cover_url
+        elif status is PreviewStatus.LOADING:
+            self.source_title.setText("Загружаю…")
+            self.source_subtitle.setText("")
+        elif status in (PreviewStatus.EMPTY, PreviewStatus.INVALID):
+            self.source_title.setText(EMPTY_TITLE)
+            self.source_subtitle.setText(EMPTY_SUBTITLE)
+        else:  # NEED_LOGIN, ERROR: ссылка верная, но посмотреть не вышло
+            self.source_title.setText(
+                "Нужен вход" if status is PreviewStatus.NEED_LOGIN else "Не получилось открыть"
+            )
+            self.source_subtitle.setText("")
+        for label in (self.cover, self.source_title):
+            label.setCursor(
+                Qt.CursorShape.PointingHandCursor if ready else Qt.CursorShape.ArrowCursor
+            )
+            label.setToolTip(OPEN_HINT if ready else "")
+
+        tone = {
+            PreviewStatus.INVALID: "error",
+            PreviewStatus.ERROR: "error",
+            PreviewStatus.NEED_LOGIN: "hint",
+        }.get(status)
+        self.link_message.setText(state.message if tone else "")
+        self.link_message.setVisible(bool(tone))
+        _set_style_property(self.link_message, "tone", tone or "")
+        _set_style_property(self.link_edit, "error", tone == "error")
+
+    def _show_cover(self, url: str, data: bytes) -> None:
+        if url != self._cover_url:
+            return
+        pixmap = QPixmap()
+        if pixmap.loadFromData(data):
+            self.cover.setPixmap(_rounded(pixmap, COVER_SIZE, COVER_RADIUS))
+
+    def _reset_cover(self) -> None:
+        self._cover_url = None
+        self.cover.setPixmap(QPixmap())
+        self.cover.setText("Обложка")
+
+    def _open_source_page(self) -> None:
+        state = self.preview.state
+        if state.status is PreviewStatus.READY and state.target is not None:
+            self.open_url(state.target.web_url)
+
+    def open_url(self, url: str) -> None:
+        """Отдельный метод, чтобы в тестах не открывать браузер."""
+        QDesktopServices.openUrl(QUrl(url))
 
     # --- барсук -------------------------------------------------------------------
 
@@ -453,6 +554,48 @@ class MainWindow(QMainWindow):
 
     def _not_yet(self) -> None:
         QMessageBox.information(self, APP_TITLE, NOT_YET)
+
+
+class ClickableLabel(QLabel):
+    """Надпись, которая реагирует на щелчок (обложка и название источника)."""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — имя метода Qt
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+def _rounded(pixmap: QPixmap, size: int, radius: int) -> QPixmap:
+    """Квадрат size×size со скруглёнными углами, как у заглушки обложки."""
+    scaled = pixmap.scaled(
+        size,
+        size,
+        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    result = QPixmap(size, size)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, size, size, radius, radius)
+    painter.setClipPath(path)
+    painter.drawPixmap((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+    painter.end()
+    return result
+
+
+def _set_style_property(widget: QWidget, name: str, value) -> None:
+    """Меняет свойство для QSS и перерисовывает виджет с новым стилем."""
+    if widget.property(name) == value:
+        return
+    widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
 
 
 def _muted(text: str) -> QLabel:

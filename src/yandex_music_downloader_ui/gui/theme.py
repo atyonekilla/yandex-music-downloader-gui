@@ -96,7 +96,10 @@ QMainWindow, QDialog, #central {{ background: {c.window}; }}
     font-family: "Consolas", "Cascadia Mono", monospace; font-size: 26pt; font-weight: 600;
     letter-spacing: 4px; padding: 10px; background: {c.neutral_bg}; border-radius: 8px;
 }}
-#loginError {{ color: {c.danger_text}; }}
+#loginError, #linkMessage[tone="error"] {{ color: {c.danger_text}; }}
+#linkMessage[tone="hint"] {{ color: {c.text2}; }}
+QLineEdit[error="true"] {{ border: 1px solid {c.danger}; }}
+QLineEdit[error="true"]:focus {{ border: 2px solid {c.danger}; padding: 4px 8px; }}
 #linkButton {{ border: none; background: transparent; color: {c.accent_text}; padding: 2px 0; }}
 #linkButton:hover {{ text-decoration: underline; background: transparent; }}
 

@@ -39,6 +39,10 @@ class ResolveError(Exception):
     """Не удалось получить то, на что указывает ссылка."""
 
 
+class ResolveNetworkError(ResolveError):
+    """Яндекс.Музыка не ответила: нет сети или сервер недоступен."""
+
+
 @dataclass(frozen=True)
 class ResolvedTrack:
     track_id: str
@@ -69,6 +73,9 @@ class SourceInfo:
     # Только для артиста: число его альбомов (включая синглы и EP). Число треков
     # в предпросмотре артиста не показываем: сервер считает и чужие релизы с его участием.
     album_count: int | None = None
+    # Для альбома и трека: год выпуска (без дат-заглушек). Для трека — ещё и альбом.
+    year: int | None = None
+    album_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +277,12 @@ def cover_url(uri: str | None, size: str = COVER_SIZE) -> str | None:
     return url if url.startswith("http") else f"https://{url}"
 
 
+def resized_cover_url(url: str, size: str) -> str:
+    """Та же обложка другого размера: для предпросмотра хватает маленькой."""
+    suffix = f"/{COVER_SIZE}"
+    return url[: -len(suffix)] + f"/{size}" if url.endswith(suffix) else url
+
+
 # --- трек и альбом ------------------------------------------------------------------
 
 
@@ -289,6 +302,8 @@ def _track_info(target: Target, track: Track) -> SourceInfo:
         cover_url=cover_url((album.cover_uri if album else None) or track.cover_uri),
         track_count=1,
         template=DEFAULT_ALBUM_TEMPLATE,
+        year=album_dates(album)[0],
+        album_title=full_title(album.title, album.version) if album else None,
     )
 
 
@@ -307,6 +322,7 @@ def _album_info(target: Target, album: Album) -> SourceInfo:
         cover_url=cover_url(album.cover_uri),
         track_count=album.track_count,
         template=DEFAULT_ALBUM_TEMPLATE,
+        year=album_dates(album)[0],
     )
 
 
@@ -462,4 +478,4 @@ def _api_errors(target: Target) -> Iterator[None]:
     except UnauthorizedError as exc:
         raise AuthError("Токен недействителен: войдите заново") from exc
     except NetworkError as exc:
-        raise ResolveError(f"Ошибка сети: {exc}") from exc
+        raise ResolveNetworkError(f"Ошибка сети: {exc}") from exc

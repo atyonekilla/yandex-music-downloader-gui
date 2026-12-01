@@ -89,3 +89,25 @@ def test_liked_playlist_flag() -> None:
 
 def test_link_error_is_value_error() -> None:
     assert issubclass(LinkError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://music.yandex.ru/album/20353",
+        "https://music.yandex.ru/track/6705392",
+        "https://music.yandex.ru/artist/19102279",
+        "https://music.yandex.ru/playlists/lk.ab371522-e4ab-461a-9aca-ff2137b946bf",
+        "https://music.yandex.ru/users/some.user/playlists/3",
+    ],
+)
+def test_web_url_round_trip(url: str) -> None:
+    target = parse_link(url)
+    assert target.web_url == url
+    assert parse_link(target.web_url) == target
+
+
+def test_web_url_for_track_in_album_and_other_domain() -> None:
+    assert parse_link("music.yandex.kz/album/1/track/2?x=1").web_url == (
+        "https://music.yandex.ru/track/2"
+    )

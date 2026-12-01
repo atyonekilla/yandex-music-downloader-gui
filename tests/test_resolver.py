@@ -29,11 +29,13 @@ from yandex_music_downloader_ui.services import client as client_module
 from yandex_music_downloader_ui.services.client import AuthError, create_client
 from yandex_music_downloader_ui.services.resolver import (
     ResolveError,
+    ResolveNetworkError,
     album_dates,
     convert_track,
     cover_url,
     full_title,
     preview,
+    resized_cover_url,
     resolve,
 )
 
@@ -402,8 +404,36 @@ def test_unauthorized_becomes_auth_error() -> None:
 def test_network_error_becomes_resolve_error() -> None:
     client = FakeClient()
     client.raise_on["tracks"] = TimedOutError()
-    with pytest.raises(ResolveError, match="Ошибка сети"):
+    with pytest.raises(ResolveNetworkError, match="Ошибка сети"):
         resolve(client, target("https://music.yandex.ru/track/1"))
+    assert issubclass(ResolveNetworkError, ResolveError)
+
+
+# --- предпросмотр -------------------------------------------------------------------
+
+
+def test_preview_album_has_year() -> None:
+    client = FakeClient()
+    client.album_map["500"] = make_album(500, [[make_track(1)]])
+    info = preview(client, target("https://music.yandex.ru/album/500"))
+    assert (info.subtitle, info.year, info.track_count) == ("The White Stripes", 2003, 1)
+    assert info.album_title is None
+
+
+def test_preview_track_has_album_and_year() -> None:
+    client = FakeClient()
+    client.track_map["7"] = make_track(7, title="Seven Nation Army")
+    info = preview(client, target("https://music.yandex.ru/track/7"))
+    assert (info.album_title, info.year) == ("Elephant", 2003)
+
+
+def test_resized_cover_url() -> None:
+    big = cover_url("avatars.yandex.net/get-music-content/a/%%")
+    assert (
+        resized_cover_url(big, "200x200")
+        == "https://avatars.yandex.net/get-music-content/a/200x200"
+    )
+    assert resized_cover_url("https://x/other.jpg", "200x200") == "https://x/other.jpg"
 
 
 # --- client.py --------------------------------------------------------------------

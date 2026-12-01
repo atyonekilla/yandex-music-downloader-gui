@@ -17,7 +17,7 @@
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 class LinkError(ValueError):
@@ -48,6 +48,18 @@ class Target:
     def is_liked_playlist(self) -> bool:
         """Плейлист «Мне нравится». Префикс ``lk.`` замечен на таких ссылках."""
         return self.kind is TargetKind.PLAYLIST and self.id.startswith("lk.")
+
+    @property
+    def web_url(self) -> str:
+        """Страница на music.yandex.ru — открыть в браузере и проверить, то ли это."""
+        base = "https://music.yandex.ru"
+        match self.kind:
+            case TargetKind.PLAYLIST if self.owner:
+                return f"{base}/users/{quote(self.owner)}/playlists/{self.id}"
+            case TargetKind.PLAYLIST:
+                return f"{base}/playlists/{self.id}"
+            case _:
+                return f"{base}/{self.kind.value}/{self.id}"
 
 
 _HOST_RE = re.compile(r"^(?:www\.)?music\.yandex\.(?:ru|com|by|kz|uz)$")
