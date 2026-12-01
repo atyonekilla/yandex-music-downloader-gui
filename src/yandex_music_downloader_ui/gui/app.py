@@ -1,5 +1,6 @@
 """Точка входа окна: ``yandex-music-downloader-ui`` или ``python -m yandex_music_downloader_ui``."""
 
+import ctypes
 import sys
 
 from PySide6.QtWidgets import QApplication
@@ -10,6 +11,21 @@ from .badger import app_icon
 from .main_window import APP_TITLE, MainWindow
 from .settings import load_settings, settings_path
 from .theme import apply_theme, follow_system_theme
+
+# Без своего идентификатора Windows группирует окно с python.exe и показывает
+# на панели задач значок Python.
+APP_USER_MODEL_ID = "yandex-music-downloader-ui"
+
+
+def set_app_user_model_id() -> bool:
+    """Значок барсука на панели задач Windows. На других системах ничего не делает."""
+    if sys.platform != "win32":
+        return False
+    try:
+        shell32 = ctypes.windll.shell32
+        return shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID) == 0
+    except (AttributeError, OSError):
+        return False
 
 
 def create_window(app: QApplication) -> MainWindow:
@@ -22,6 +38,7 @@ def create_window(app: QApplication) -> MainWindow:
 
 
 def main() -> int:
+    set_app_user_model_id()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(__version__)

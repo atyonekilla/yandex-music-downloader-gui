@@ -12,7 +12,8 @@
 Задания (4.5): вкладки «Незавершённые» («Продолжить», «Удалить») и «История»
 («Открыть папку», «Удалить», «Очистить историю»). Файлы на диске не удаляются.
 Настройки (4.6): ⚙ — шаблоны путей с проверкой и примером, облачко барсука.
-Временное меню «Барсук» (до 4.7) во время настоящей загрузки неактивно.
+Закрытие во время загрузки (4.7): вопрос «Остановить и выйти?», окно сразу прячется,
+начатые треки докачиваются, остальное — во вкладке «Незавершённые».
 """
 
 import base64
@@ -20,9 +21,8 @@ import os
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QModelIndex, QProcess, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QModelIndex, QProcess, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QAction,
     QDesktopServices,
     QPainter,
     QPainterPath,
@@ -79,6 +79,12 @@ NO_PLUS_HINT = "Без Плюса FLAC недоступен: скачается 
 UNFINISHED_TAB = "Незавершённые"
 DOWNLOAD_INDEX, UNFINISHED_INDEX, HISTORY_INDEX = 0, 1, 2
 FILES_STAY = "Скачанные файлы останутся на диске."
+QUIT_QUESTION = "Идёт загрузка. Остановить и выйти?"
+QUIT_DOWNLOADING = (
+    "Начатые треки докачаются, остальные останутся во вкладке «Незавершённые» — "
+    "их можно будет продолжить при следующем запуске."
+)
+QUIT_LISTING = "Список треков ещё не получен — загрузку придётся начать заново."
 
 
 class MainWindow(QMainWindow):
@@ -134,13 +140,9 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_tabs(), 1)
         root.addWidget(self._build_footer(), 0)
         self.setCentralWidget(central)
-        self._build_debug_menu()
 
         self._restore_geometry()
         self.apply_colors(current_colors())
-        self._demo_timer = QTimer(self)
-        self._demo_timer.setInterval(60)
-        self._demo_timer.timeout.connect(self._demo_step)
         self._update_controls()
         self.refresh_jobs()
         self.check_saved_login()
@@ -305,25 +307,6 @@ class MainWindow(QMainWindow):
         row.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignBottom)
         row.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignBottom)
         return footer
-
-    def _build_debug_menu(self) -> None:
-        """Временное меню (шаг 4.1): посмотреть барсука. Уберём в 4.7."""
-        menu = self.menuBar().addMenu("Барсук (временно)")
-        self.debug_menu = menu
-        self.badger_actions: dict[BadgerState, QAction] = {}
-        names = {
-            BadgerState.RUN: "Бежит",
-            BadgerState.SIT: "Пауза",
-            BadgerState.SAD: "Ошибки",
-            BadgerState.HAPPY: "Готово",
-        }
-        for state, name in names.items():
-            action = menu.addAction(name)
-            action.triggered.connect(lambda _=False, s=state: self.show_badger(s))
-            self.badger_actions[state] = action
-        menu.addSeparator()
-        self.demo_action = menu.addAction("Пробежка 0 → 100 %")
-        self.demo_action.triggered.connect(self.start_demo)
 
     # --- аккаунт --------------------------------------------------------------------
 
@@ -688,7 +671,6 @@ class MainWindow(QMainWindow):
             widget.setEnabled(not busy)
         self.account_button.setEnabled(self._account_enabled and not busy)
         self.cancel_button.setEnabled(self.download.phase in (Phase.LISTING, Phase.DOWNLOADING))
-        self.debug_menu.setEnabled(not busy)
         self.unfinished_list.set_enabled(not busy)
         self.history_list.set_enabled(not busy)
         if busy:
@@ -820,6 +802,19 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is yes
 
+    def _ask_quit(self, phase: Phase) -> bool:
+        """«Остановить и выйти?» при закрытии во время загрузки. Подменяется в тестах."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_TITLE)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(QUIT_QUESTION)
+        box.setInformativeText(QUIT_LISTING if phase is Phase.LISTING else QUIT_DOWNLOADING)
+        stop = box.addButton("Остановить и выйти", QMessageBox.ButtonRole.DestructiveRole)
+        stay = box.addButton("Не закрывать", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        box.exec()
+        return box.clickedButton() is stop
+
     def _notify(self, text: str) -> None:
         """Короткое сообщение. Отдельный метод, чтобы подменить в тестах."""
         QMessageBox.information(self, APP_TITLE, text)
@@ -843,36 +838,6 @@ class MainWindow(QMainWindow):
         if pixmap is not None:
             self.unfinished_list.set_cover(url, pixmap)
             self.history_list.set_cover(url, pixmap)
-
-    # --- барсук -------------------------------------------------------------------
-
-    def show_badger(self, state: BadgerState) -> None:
-        self._demo_timer.stop()
-        errors = 2 if state is BadgerState.SAD else 0
-        if state is BadgerState.HAPPY:
-            self.progress.set_value(1.0)
-        elif self.progress.value() >= 1.0:
-            self.progress.set_value(0.66)
-        self.progress.set_state(state, errors)
-        self.status_label.setText(_status_text(state, self.progress.value()))
-
-    def start_demo(self) -> None:
-        self.progress.set_value(0.0)
-        self.progress.set_state(BadgerState.RUN)
-        self._demo_timer.start()
-
-    def _demo_step(self) -> None:
-        value = min(1.0, self.progress.value() + 0.005)
-        self.progress.set_value(value)
-        self.status_label.setText(_status_text(BadgerState.RUN, value))
-        if value >= 1.0:
-            self._demo_timer.stop()
-            self.show_badger(BadgerState.HAPPY)
-
-    def set_bubble_mode(self, mode: str) -> None:
-        self.settings.bubble_mode = mode
-        self.progress.set_bubble_mode(mode)
-        self._save()
 
     # --- настройки ------------------------------------------------------------------
 
@@ -916,10 +881,17 @@ class MainWindow(QMainWindow):
         self.restoreGeometry(QByteArray(raw))
 
     def closeEvent(self, event) -> None:  # noqa: N802 — имя метода Qt
+        phase = self.download.phase
+        if phase in (Phase.LISTING, Phase.DOWNLOADING) and not self._ask_quit(phase):
+            event.ignore()
+            return
         if self.login_dialog is not None:
             self.login_dialog.reject()
-        # Тихо останавливаемся: начатые треки докачиваются, остальное — при следующем запуске.
-        self.download.shutdown(SHUTDOWN_WAIT_MS if self.download.busy else 5000)
+        busy = self.download.busy
+        if busy:
+            # Ждём начатые треки (до минуты) без окна, чтобы оно не выглядело зависшим.
+            self.hide()
+        self.download.shutdown(SHUTDOWN_WAIT_MS if busy else 5000)
         self.runner.shutdown()
         self.settings.window_geometry = base64.b64encode(bytes(self.saveGeometry())).decode()
         self._save()
@@ -1010,13 +982,3 @@ def _muted(text: str) -> QLabel:
     label = QLabel(text, objectName="muted")
     label.setMinimumWidth(60)
     return label
-
-
-def _status_text(state: BadgerState, value: float) -> str:
-    done = round(value * 15)
-    return {
-        BadgerState.RUN: f"{done} из 15",
-        BadgerState.SIT: f"Пауза: {done} из 15",
-        BadgerState.SAD: f"{done} из 15 · ошибок 2",
-        BadgerState.HAPPY: "Готово: 15 из 15",
-    }[state]

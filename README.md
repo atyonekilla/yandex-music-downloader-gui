@@ -1,145 +1,107 @@
 <div align="center">
 
-# 🎵 Yandex Music Downloader GUI
+# 🦡 Yandex Music Downloader
 
-Простой и красивый загрузчик музыки из Яндекс.Музыки  
-**для обычных пользователей**: вставили ссылку → выбрали папку → нажали **Скачать**
+Загрузчик музыки из Яндекс.Музыки с простым окном:
+вставили ссылку → выбрали папку → нажали **Скачать**
 
-![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![GUI](https://img.shields.io/badge/Interface-GUI-2563EB?style=for-the-badge)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Qt](https://img.shields.io/badge/Interface-PySide6-41CD52?style=for-the-badge&logo=qt&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-Supported-0078D6?style=for-the-badge&logo=windows&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-Supported-FCC624?style=for-the-badge&logo=linux&logoColor=black)
 
 </div>
 
 ---
-<img width="899" height="654" alt="изображение" src="https://github.com/user-attachments/assets/5fe78202-49b7-4686-84f1-77d3b2bb9cfd" />
-
 
 ## ✨ Что умеет
 
-- 🎧 Скачивание по ссылкам: артист / альбом / трек / плейлист / «Мне нравится»
-- 🧾 Автопредпросмотр: программа показывает, что именно будет загружено
-- 🎚️ Выбор качества: AAC или FLAC
-- 📁 Выбор папки и кнопка **«Открыть папку»**
-- ⚡ Многопоточная загрузка (1–4 потока)
-- 🔐 Удобная работа с токеном (показать/скрыть, сохранение по галочке)
+- 🎧 Скачивает по ссылке: трек, альбом, артиста, плейлист, «Мне нравится»
+- 🧾 Показывает, что будет скачано: обложку, название, число треков
+- 🎚️ Качество: Lossless (FLAC), высокое (AAC 256) или обычное (AAC 192)
+- 🏷️ Теги и обложка в каждом файле
+- ⏯️ Прерванную загрузку можно продолжить: вкладка «Незавершённые»
+- 🗂️ Шаблоны путей с примером, как ляжет файл (⚙)
+- 🔐 Вход по коду на странице Яндекса, токен вставлять не нужно
+- 🌗 Светлая и тёмная тема — как в Windows
 
 ---
 
-## 🚀 Быстрый старт
+## 🚀 Запуск из исходников
 
-### 1) Установка
+Нужен Python 3.11 или новее.
 
-```bash
-py -3.14 -m pip install -e .
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -e .
+.\.venv\Scripts\python -m yandex_music_downloader_ui
 ```
 
-Если `py` недоступен:
+Для разработки — с тестами и линтером:
 
-```bash
-python -m pip install -e .
+```powershell
+.\.venv\Scripts\python -m pip install -e ".[dev]"
+.\.venv\Scripts\python -m pytest
+.\.venv\Scripts\python -m ruff check src tests
 ```
-
-### 2) Запуск GUI
-
-```bash
-yandex-music-downloader-gui
-```
-
-### 3) 5 шагов в интерфейсе
-
-1. Вставьте ссылку на Яндекс.Музыку
-2. Укажите папку для файлов
-3. Выберите качество и потоки
-4. Вставьте токен (и включите галочку **Сохранить**, если нужно)
-5. Нажмите **Скачать**
 
 ---
 
-## 🔗 Поддерживаемые ссылки
+## 🔗 Какие ссылки понимает
 
 ```text
-https://music.yandex.ru/artist/208167
-https://music.yandex.ru/album/294912
-https://music.yandex.ru/album/11644078/track/6705392
-https://music.yandex.ru/users/<user>/playlists/3
-https://music.yandex.ru/playlists/lk.<uuid>
-https://music.yandex.ru/playlists/ik.<uuid>
+https://music.yandex.ru/album/11644078/track/6705392   трек
+https://music.yandex.ru/track/6705392                  трек
+https://music.yandex.ru/album/294912                   альбом
+https://music.yandex.ru/artist/208167                  артист
+https://music.yandex.ru/playlists/<uuid>               плейлист
+https://music.yandex.ru/playlists/lk.<uuid>            «Мне нравится»
+https://music.yandex.ru/users/<логин>/playlists/3      плейлист пользователя
 ```
 
----
-
-## 🔑 Токен
-
-Токен нужен для доступа к вашему аккаунту и разделу «Мне нравится».
-
-Инструкция по получению токена:  
-https://ym.marshal.dev/token/#implicit-oauth
-
-Если включена галочка **Сохранить**, токен хранится локально:
-
-- 🪟 Windows: `%APPDATA%\yandex-music-downloader\gui.json`
-- 🐧 Linux: `~/.config/yandex-music-downloader/gui.json`
+Подходят и домены `.com`, `.by`, `.kz`, `.uz`.
 
 ---
 
-## ❓ Частые вопросы
+## 🔐 Вход
 
-<details>
-<summary><b>Ссылка не распознана</b></summary>
+Нажмите «Войти»: программа покажет код и кнопку «Открыть страницу» — на ней код и вводится.
+Токен хранится в «Диспетчере учётных данных» Windows (запись `yandex-music-downloader-ui`).
+Он не попадает ни в логи, ни в файл настроек. «Выйти» удаляет его оттуда.
 
-- Проверьте, что это ссылка именно с `music.yandex.ru`
-- Проверьте формат: артист / альбом / трек / плейлист
-</details>
-
-<details>
-<summary><b>Не удалось получить данные</b></summary>
-
-- Обычно причина в токене (истёк или неверный)
-- Обновите токен и вставьте снова
-</details>
-
-<details>
-<summary><b>Скачивание медленное</b></summary>
-
-- Поставьте 2–4 потока
-- Проверьте скорость сети/VPN/прокси
-</details>
+Без подписки Плюс FLAC недоступен — скачается лучшее доступное качество.
 
 ---
 
-## 🛠️ Сборка `.exe` локально
+## 📁 Где что лежит
 
-```bash
-py -3.14 -m pip install pyinstaller
-py -3.14 -m PyInstaller --onefile --noconsole --clean --name ymd-gui --collect-all yandex_music ymd/gui.py
-```
+| Что | Где |
+|---|---|
+| Музыка | папка из главного окна, по умолчанию `Music` в папке пользователя |
+| Альбомы, треки, артисты | `{album_artist}/{album}/{number_padded} - {title}` |
+| Плейлисты и «Мне нравится» | `{playlist}/{artists} - {title}` |
+| Настройки и задания | `%APPDATA%\yandex-music-downloader-ui\` (`settings.json`, `jobs.sqlite`) |
 
-Результат: `dist/ymd-gui.exe`
+Шаблоны меняются в окне ⚙. Там же список полей и кнопка «Открыть папку» с файлами программы.
 
 ---
-
 
 ## ⚠️ Важно
 
-- Используйте программу в рамках правил сервиса
-- Не публикуйте токен в открытом доступе
+- Используйте программу в рамках правил сервиса.
+- Скачанное — только для личного использования.
 
 ---
 
 ## 🙌 Благодарности
 
-Этот GUI-проект основан на исходном проекте  
-**`yandex-music-downloader` от `llistochek`**  
-и использует  
-**`yandex-music-api` от `MarshalX`**.
+Проект вырос из **`yandex-music-downloader`** от `llistochek`
+и GUI от `atyonekilla`, а с Яндекс.Музыкой работает через
+**`yandex-music-api`** от `MarshalX`.
 
-Спасибо авторам и контрибьюторам оригинального проекта.
+Спасибо авторам и контрибьюторам.
 
 ---
 
 ## 📄 Лицензия
 
 См. файл `LICENSE`.
-

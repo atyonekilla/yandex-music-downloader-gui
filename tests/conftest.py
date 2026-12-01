@@ -15,3 +15,11 @@ def _no_real_app_data(tmp_path_factory, monkeypatch):
     base = tmp_path_factory.mktemp("appdata")
     monkeypatch.setenv("APPDATA", str(base))
     monkeypatch.setenv("XDG_DATA_HOME", str(base))
+
+
+@pytest.fixture(autouse=True)
+def _quit_without_asking(monkeypatch):
+    """Закрытие окна во время загрузки не показывает настоящий вопрос (он бы ждал щелчка)."""
+    from yandex_music_downloader_ui.gui.main_window import MainWindow
+
+    monkeypatch.setattr(MainWindow, "_ask_quit", lambda self, phase: True)

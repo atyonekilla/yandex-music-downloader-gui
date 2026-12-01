@@ -1,13 +1,14 @@
 """Главное окно (шаг 4.1): раскладка, кнопки, настройки, барсук. Без сети."""
 
 import base64
+import sys
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from yandex_music_downloader_ui.gui.badger import BadgerState
+from yandex_music_downloader_ui.gui.app import set_app_user_model_id
 from yandex_music_downloader_ui.gui.main_window import DEFAULT_SIZE, MIN_SIZE, MainWindow
 from yandex_music_downloader_ui.gui.settings import Settings, load_settings
 from yandex_music_downloader_ui.gui.theme import DARK, LIGHT, apply_theme, build_qss
@@ -111,25 +112,26 @@ def test_geometry_saved_on_close_and_restored(qtbot, settings_file: Path, tmp_pa
     assert (w2.width(), w2.height()) == (780, 560)
 
 
-def test_badger_menu(window: MainWindow) -> None:
-    window.badger_actions[BadgerState.SAD].trigger()
-    assert window.progress.state() is BadgerState.SAD
-    assert "ошибок 2" in window.status_label.text()
-    window.badger_actions[BadgerState.HAPPY].trigger()
-    assert window.progress.value() == 1.0 and window.status_label.text() == "Готово: 15 из 15"
+def test_geometry_off_screen_comes_back(qtbot, settings_file: Path, tmp_path: Path) -> None:
+    """Окно было на отключённом мониторе — откроется на том, что есть."""
+    w = MainWindow(Settings(folder=str(tmp_path)), settings_file)
+    qtbot.addWidget(w)
+    w.show()
+    w.resize(700, 500)
+    w.move(5000, 3000)
+    w.close()
+    w2 = MainWindow(load_settings(settings_file), settings_file)
+    qtbot.addWidget(w2)
+    screen = QApplication.primaryScreen().availableGeometry()
+    assert screen.intersects(w2.frameGeometry())
 
 
-def test_demo_runs_to_happy(window: MainWindow, qtbot) -> None:
-    window.demo_action.trigger()
-    assert window.progress.state() is BadgerState.RUN and window.progress.value() == 0.0
-    for _ in range(205):
-        window._demo_step()
-    assert window.progress.state() is BadgerState.HAPPY
+def test_app_user_model_id() -> None:
+    assert set_app_user_model_id() is (sys.platform == "win32")
 
 
-def test_bubble_mode_saved(window: MainWindow, settings_file: Path) -> None:
-    window.set_bubble_mode("text")
-    assert load_settings(settings_file).bubble_mode == "text"
+def test_no_temporary_menu(window: MainWindow) -> None:
+    assert window.menuBar().actions() == []
 
 
 def test_qss_for_both_themes() -> None:

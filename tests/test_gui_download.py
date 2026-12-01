@@ -294,19 +294,41 @@ def test_download_needs_ready_preview(qtbot, world: World) -> None:
     assert "дождитесь" in w.link_message.text() and w.download.phase is Phase.IDLE
 
 
-def test_close_during_download_stops_quietly(qtbot, world: World, monkeypatch) -> None:
+def test_close_during_download_asks_and_stops(qtbot, world: World, monkeypatch) -> None:
     monkeypatch.setattr(main_window_module, "SHUTDOWN_WAIT_MS", 5000)
     blocking = BlockingDownload()
     world.client.files["1"] = [blocking]
     w = make_window(qtbot, world)
+    asked: list[Phase] = []
+    w._ask_quit = lambda phase: (asked.append(phase), True)[1]
     w.download_button.click()
     qtbot.waitUntil(blocking.started.is_set)
     threading.Timer(0.1, blocking.release.set).start()
-    w.close()  # ждёт начатый трек, новые не начинает
+    assert w.close()  # ждёт начатый трек, новые не начинает
+    assert asked == [Phase.DOWNLOADING] and not w.isVisible()
     with JobStore(world.db) as store:
         (job,) = store.all_jobs()
         assert job.state is JobState.ACTIVE
         assert job.counts[TrackStatus.DONE] == 1 and job.counts[TrackStatus.PENDING] == 2
+
+
+def test_close_during_download_can_be_declined(qtbot, world: World) -> None:
+    blocking = BlockingDownload()
+    world.client.files["1"] = [blocking]
+    w = make_window(qtbot, world)
+    w._ask_quit = lambda phase: False
+    w.download_button.click()
+    qtbot.waitUntil(blocking.started.is_set)
+    assert not w.close()
+    assert w.isVisible() and w.download.phase is Phase.DOWNLOADING
+    blocking.release.set()
+    qtbot.waitUntil(lambda: w.download.phase is Phase.IDLE, timeout=5000)
+
+
+def test_close_without_download_does_not_ask(qtbot, world: World) -> None:
+    w = make_window(qtbot, world)
+    w._ask_quit = lambda phase: pytest.fail("не должно спрашивать")
+    assert w.close()
 
 
 # --- подписи --------------------------------------------------------------------------
