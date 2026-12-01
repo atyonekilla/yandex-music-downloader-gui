@@ -143,6 +143,13 @@ QPushButton[role="warning"]:hover {{
     padding: 5px 13px;
 }}
 
+QPushButton:disabled, QPushButton[role]:disabled {{
+    background: {c.neutral_bg}; color: {c.muted}; border: 1px solid {c.border};
+}}
+QLineEdit:disabled, QComboBox:disabled {{
+    background: {c.neutral_bg}; color: {c.muted}; border-color: {c.border};
+}}
+
 QTabWidget::pane {{ border: none; border-top: 1px solid {c.border}; }}
 QTabBar::tab {{
     background: transparent; color: {c.text2}; padding: 8px 14px;

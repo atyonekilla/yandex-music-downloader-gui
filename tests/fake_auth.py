@@ -29,6 +29,7 @@ class FakeAuth:
         self._expired = threading.Event()
         self.login_cancelled = threading.Event()
         self.connect_calls: list[str] = []
+        self.client: object = SimpleNamespace()  # то, что получит окно после входа
 
     def confirm(self) -> None:
         self._confirmed.set()
@@ -54,7 +55,7 @@ class FakeAuth:
         if token not in self.valid_tokens:
             raise AuthError("Токен недействителен: войдите заново")
         account = AccountInfo(uid=1, name="Дмитрий К.", login="dima", has_plus=self.plus)
-        return Session(token=token, client=SimpleNamespace(), account=account)
+        return Session(token=token, client=self.client, account=account)
 
     def backend(self) -> AuthBackend:
         return AuthBackend(store=self.store, connect=self.connect, login=self.login)

@@ -7,14 +7,17 @@
 Вход (4.2): кнопка аккаунта в шапке, токен в хранилище Windows, проверка при запуске.
 Предпросмотр (4.3): ссылка проверяется через полсекунды после ввода, ошибки под полем,
 клик по обложке или названию открывает страницу на music.yandex.ru.
-Загрузка появится в шаге 4.4; пока кнопки загрузки показывают подсказку.
-Временное меню «Барсук» переключает его состояния.
+Загрузка (4.4): «Скачать» → список треков → задание → загрузчик в фоне; таблица
+треков, барсук, «Отмена», «Повторить ошибки», «Продолжить?» для начатого задания.
+Временное меню «Барсук» (до 4.7) во время настоящей загрузки неактивно.
 """
 
 import base64
+import os
+import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QModelIndex, QProcess, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QDesktopServices,
@@ -22,7 +25,6 @@ from PySide6.QtGui import (
     QPainterPath,
     QPixmap,
     QStandardItem,
-    QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -46,13 +48,15 @@ from PySide6.QtWidgets import (
 
 from ..services.auth import AuthBackend, MemoryTokenStore, Session, TokenStorageError
 from ..services.client import AuthError
-from ..services.downloader import MAX_WORKERS
-from ..services.jobs import QUALITIES
+from ..services.downloader import AUTH_STOPPED, MAX_WORKERS, JobFinished, TrackStarted
+from ..services.jobs import QUALITIES, Job, JobStoreError, JobTrack, TrackStatus
 from .badger import BadgerProgress, BadgerState, app_icon
+from .download import DownloadController, Phase
 from .login_dialog import LoginDialog
 from .preview import LinkPreview, PreviewState, PreviewStatus, describe
 from .settings import QUALITY_LABELS, Settings, save_settings
 from .theme import Colors, current_colors
+from .track_model import RowState, TrackTableModel
 from .workers import TaskRunner
 
 APP_TITLE = "Yandex Music Downloader"
@@ -60,11 +64,14 @@ DEFAULT_SIZE = (900, 640)
 MIN_SIZE = (760, 520)
 COVER_SIZE = 116
 COVER_RADIUS = 8
-TRACK_COLUMNS = ["#", "Трек", "Исполнитель", "Статус", "Размер"]
-NOT_YET = "Загрузка появится в шаге 4.4."
+NOT_YET = "Появится в следующих шагах."
+IDLE_STATUS = "Нет загрузки"
+CONTINUE = "continue"
+RESTART = "restart"
 EMPTY_TITLE = "Вставьте ссылку"
 EMPTY_SUBTITLE = "На альбом, плейлист, «Мне нравится», артиста или трек"
 OPEN_HINT = "Открыть на music.yandex.ru"
+SHUTDOWN_WAIT_MS = 60_000  # сколько ждать начатые треки при закрытии окна
 NO_PLUS_HINT = "Без Плюса FLAC недоступен: скачается лучшее доступное качество"
 
 
@@ -75,6 +82,7 @@ class MainWindow(QMainWindow):
         settings_file: Path | None = None,
         auth: AuthBackend | None = None,
         preview: LinkPreview | None = None,
+        download: DownloadController | None = None,
     ) -> None:
         super().__init__()
         self.settings = settings
@@ -91,6 +99,18 @@ class MainWindow(QMainWindow):
         self.preview.state_changed.connect(self._show_preview)
         self.preview.cover_loaded.connect(self._show_cover)
         self.preview.auth_expired.connect(self._preview_auth_expired)
+        self.download = download or DownloadController(self.runner)
+        self.download.setParent(self)
+        self.download.phase_changed.connect(self._phase_changed)
+        self.download.listing_progress.connect(self._listing_progress)
+        self.download.job_loaded.connect(self._job_loaded)
+        self.download.event.connect(self._download_event)
+        self.download.finished.connect(self._download_finished)
+        self.download.failed.connect(self._download_failed)
+        self.download.auth_expired.connect(self._preview_auth_expired)
+        self._shown_target = None  # чья загрузка сейчас в таблице
+        self._account_enabled = True
+        self._failed_message = ""
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(app_icon())
         self.setMinimumSize(*MIN_SIZE)
@@ -112,6 +132,7 @@ class MainWindow(QMainWindow):
         self._demo_timer = QTimer(self)
         self._demo_timer.setInterval(60)
         self._demo_timer.timeout.connect(self._demo_step)
+        self._update_controls()
         self.check_saved_login()
 
     # --- построение ---------------------------------------------------------------
@@ -211,7 +232,7 @@ class MainWindow(QMainWindow):
         opts.addStretch(1)
         self.download_button = QPushButton("⤓  Скачать", objectName="downloadButton")
         self.download_button.setProperty("role", "primary")
-        self.download_button.clicked.connect(self._not_yet)
+        self.download_button.clicked.connect(self._download_clicked)
         opts.addWidget(self.download_button)
         grid.addLayout(opts, 3, 1, 1, 2)
         grid.setColumnStretch(1, 1)
@@ -219,9 +240,9 @@ class MainWindow(QMainWindow):
 
     def _build_tabs(self) -> QWidget:
         self.tabs = QTabWidget(objectName="tabs")
-        self.track_model = QStandardItemModel(0, len(TRACK_COLUMNS), self)
-        self.track_model.setHorizontalHeaderLabels(TRACK_COLUMNS)
+        self.track_model = TrackTableModel(self)
         self.track_table = QTableView(objectName="trackTable")
+        self.track_table.doubleClicked.connect(self._track_double_clicked)
         self.track_table.setModel(self.track_model)
         self.track_table.verticalHeader().hide()
         self.track_table.setShowGrid(False)
@@ -252,14 +273,15 @@ class MainWindow(QMainWindow):
         self.progress = BadgerProgress()
         self.progress.set_bubble_mode(self.settings.bubble_mode)
         row.addWidget(self.progress, 1, Qt.AlignmentFlag.AlignBottom)
-        self.status_label = QLabel("Нет загрузки", objectName="muted")
+        self.status_label = QLabel(IDLE_STATUS, objectName="muted")
         row.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignBottom)
         self.cancel_button = QPushButton("■  Отмена", objectName="cancelButton")
         self.cancel_button.setProperty("role", "danger")
-        self.cancel_button.clicked.connect(self._not_yet)
+        self.cancel_button.clicked.connect(self._cancel_clicked)
         self.retry_button = QPushButton("↻  Повторить ошибки", objectName="retryButton")
         self.retry_button.setProperty("role", "warning")
-        self.retry_button.clicked.connect(self._not_yet)
+        self.retry_button.clicked.connect(self._retry_clicked)
+        self.retry_button.hide()
         row.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignBottom)
         row.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignBottom)
         return footer
@@ -267,6 +289,7 @@ class MainWindow(QMainWindow):
     def _build_debug_menu(self) -> None:
         """Временное меню (шаг 4.1): посмотреть барсука. Уберём в 4.7."""
         menu = self.menuBar().addMenu("Барсук (временно)")
+        self.debug_menu = menu
         self.badger_actions: dict[BadgerState, QAction] = {}
         names = {
             BadgerState.RUN: "Бежит",
@@ -301,7 +324,8 @@ class MainWindow(QMainWindow):
             return
         self.account_button.setMenu(None)
         self.account_button.setText("Проверка входа…")
-        self.account_button.setEnabled(False)
+        self._account_enabled = False
+        self._update_controls()
         self.account_button.setToolTip("")
         self.runner.start(
             lambda _task: self.auth.connect(token),
@@ -377,7 +401,8 @@ class MainWindow(QMainWindow):
     def _show_account(self, session: Session | None, note: str | None = None) -> None:
         self._offline = False
         button = self.account_button
-        button.setEnabled(True)
+        self._account_enabled = True
+        self._update_controls()
         no_plus = False
         if session is None:
             button.setMenu(None)
@@ -412,6 +437,9 @@ class MainWindow(QMainWindow):
 
     def _show_preview(self, state: PreviewState) -> None:
         status = state.status
+        new_link = status in (PreviewStatus.LOADING, PreviewStatus.READY, PreviewStatus.NEED_LOGIN)
+        if new_link and not self.download.busy and state.target != self._shown_target:
+            self._clear_download()  # результат прошлой загрузки виден до новой ссылки
         ready = status is PreviewStatus.READY
         if status is not PreviewStatus.READY or self._cover_url != state.info.cover_url:
             self._reset_cover()
@@ -466,6 +494,205 @@ class MainWindow(QMainWindow):
     def open_url(self, url: str) -> None:
         """Отдельный метод, чтобы в тестах не открывать браузер."""
         QDesktopServices.openUrl(QUrl(url))
+
+    # --- загрузка -----------------------------------------------------------------------
+
+    def _download_clicked(self) -> None:
+        if self.download.busy:
+            return
+        state = self.preview.state
+        if self.session is None:
+            self._hint("Чтобы скачать, войдите")
+            return
+        if state.status is not PreviewStatus.READY or state.target is None:
+            self._hint("Сначала вставьте ссылку и дождитесь, пока появится название")
+            return
+        folder_text = self.folder_edit.text().strip()
+        if not folder_text:
+            self._hint("Укажите папку для музыки")
+            return
+        self._folder_edited()
+        folder = Path(folder_text)
+        client = self.session.client
+        workers = self.settings.workers
+        try:
+            existing = self.download.find_existing(state.target, folder)
+        except (JobStoreError, sqlite3.Error, OSError) as exc:
+            self.status_label.setText(f"База заданий недоступна: {exc}")
+            return
+
+        replace_id = None
+        if existing is not None:
+            choice = self._ask_continue(existing)
+            if choice is None:
+                return
+            if choice == CONTINUE:
+                self._shown_target = existing.target
+                self.download.resume(client, existing, workers)
+                return
+            replace_id = existing.id
+
+        self._shown_target = state.target
+        self.track_model.clear()
+        self.progress.set_value(0.0)
+        self.progress.set_state(BadgerState.RUN)
+        self.status_label.setText("Получаю список треков…")
+        self.download.start_new(
+            client,
+            state.target,
+            folder,
+            self.settings.quality,
+            (self.settings.album_template, self.settings.playlist_template),
+            workers,
+            replace_job_id=replace_id,
+        )
+
+    def _ask_continue(self, job: Job) -> str | None:
+        """«Продолжить?» для начатого задания. Отдельный метод, чтобы подменить в тестах."""
+        done = job.counts.get(TrackStatus.DONE, 0) + job.counts.get(TrackStatus.SKIPPED, 0)
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_TITLE)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"Задание «{job.title}» уже начато в этой папке: готово {done} из {job.total}.")
+        box.setInformativeText(
+            f"Продолжить его? Качество задания: {QUALITY_LABELS.get(job.quality, job.quality)}.\n"
+            "«Начать заново» заново получит список треков; уже скачанные файлы не тронет."
+        )
+        go_on = box.addButton("Продолжить", QMessageBox.ButtonRole.AcceptRole)
+        restart = box.addButton("Начать заново", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(go_on)
+        box.exec()
+        clicked = box.clickedButton()
+        return CONTINUE if clicked is go_on else RESTART if clicked is restart else None
+
+    def _cancel_clicked(self) -> None:
+        if self.download.phase in (Phase.LISTING, Phase.DOWNLOADING):
+            self.download.cancel()
+
+    def _retry_clicked(self) -> None:
+        if self.download.busy or self.download.job is None:
+            return
+        if self.session is None:
+            self._hint("Чтобы повторить, войдите")
+            return
+        self.track_model.mark_failed_pending()
+        self.progress.set_state(BadgerState.RUN)
+        self.download.retry_failed(self.session.client, self.settings.workers)
+
+    def _phase_changed(self, phase: str) -> None:
+        if phase == Phase.STOPPING:
+            self.status_label.setText("Останавливаю: дожидаюсь начатых треков…")
+        self._update_controls()
+
+    def _listing_progress(self, done: int, total: int | None) -> None:
+        if not self.download.busy:
+            return
+        tail = f"{done} из {total}" if total else str(done)
+        self.status_label.setText(f"Получаю список треков… {tail}")
+
+    def _job_loaded(self, job: Job, tracks: list[JobTrack]) -> None:
+        self._shown_target = job.target
+        self.track_model.load(tracks, job.folder)
+        self.progress.set_state(BadgerState.RUN)
+        self._refresh_progress()
+
+    def _download_event(self, event: object) -> None:
+        row = self.track_model.apply(event)
+        if row is not None and isinstance(event, TrackStarted):
+            self.track_table.scrollTo(
+                self.track_model.index(row, 0), QAbstractItemView.ScrollHint.EnsureVisible
+            )
+        if row is not None and self.download.phase is Phase.DOWNLOADING:
+            self._refresh_progress()
+
+    def _refresh_progress(self) -> None:
+        counts = self.track_model.counts()
+        total = sum(counts.values())
+        done = counts[RowState.DONE] + counts[RowState.SKIPPED]
+        errors = counts[RowState.FAILED]
+        self.progress.set_value(done / total if total else 0.0)
+        text = f"{done} из {total}"
+        self.status_label.setText(text + (f" · ошибок {errors}" if errors else ""))
+
+    def _download_finished(self, result: JobFinished | None) -> None:
+        counts = self.track_model.counts()
+        total = sum(counts.values())
+        done = counts[RowState.DONE] + counts[RowState.SKIPPED]
+        errors = counts[RowState.FAILED]
+        self.progress.set_value(done / total if total else 0.0)
+        if result is not None:
+            pending = result.counts.get(TrackStatus.PENDING, 0)
+            errors = result.counts.get(TrackStatus.FAILED, 0)
+            if result.error == AUTH_STOPPED:
+                self.progress.set_state(BadgerState.SAD, errors)
+                self.status_label.setText(f"{done} из {total} · остановлено: войдите и продолжите")
+            elif result.finished:
+                self.progress.set_state(BadgerState.HAPPY)
+                self.status_label.setText(f"Готово: {done} из {total}")
+            elif errors and not result.cancelled and not pending:
+                self.progress.set_state(BadgerState.SAD, errors)
+                self.status_label.setText(f"{done} из {total} · ошибок {errors}")
+            else:
+                self.progress.set_state(BadgerState.SIT)
+                tail = f" · ошибок {errors}" if errors else ""
+                self.status_label.setText(f"Пауза: {done} из {total}{tail}")
+        elif not self._failed_message:
+            self.status_label.setText(IDLE_STATUS if total == 0 else f"Пауза: {done} из {total}")
+        self._failed_message = ""
+        self.retry_button.setVisible(errors > 0)
+        self._update_controls()
+
+    def _download_failed(self, message: str) -> None:
+        self._failed_message = message
+        self.status_label.setText(message)
+        if self.track_model.rowCount() == 0:
+            self.progress.set_state(BadgerState.SIT)
+
+    def _clear_download(self) -> None:
+        self._shown_target = None
+        self.track_model.clear()
+        self.retry_button.hide()
+        self.progress.set_value(0.0)
+        self.progress.set_state(BadgerState.RUN)
+        self.status_label.setText(IDLE_STATUS)
+
+    def _update_controls(self) -> None:
+        busy = self.download.busy
+        for widget in (
+            self.link_edit,
+            self.folder_edit,
+            self.browse_button,
+            self.quality_combo,
+            self.workers_combo,
+            self.download_button,
+        ):
+            widget.setEnabled(not busy)
+        self.account_button.setEnabled(self._account_enabled and not busy)
+        self.cancel_button.setEnabled(self.download.phase in (Phase.LISTING, Phase.DOWNLOADING))
+        self.debug_menu.setEnabled(not busy)
+        if busy:
+            self.retry_button.hide()
+
+    def _hint(self, text: str) -> None:
+        self.link_message.setText(text)
+        _set_style_property(self.link_message, "tone", "hint")
+        self.link_message.show()
+
+    def _track_double_clicked(self, index: QModelIndex) -> None:
+        row = self.track_model.row(index.row())
+        if row.path is not None and row.path.is_file():
+            self.reveal_file(row.path)
+
+    def reveal_file(self, path: Path) -> None:
+        """Показывает файл в Проводнике (выделенным). Отдельный метод для тестов."""
+        if os.name == "nt":
+            process = QProcess(self)
+            process.setProgram("explorer.exe")
+            process.setNativeArguments(f'/select,"{path}"')
+            process.startDetached()
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
     # --- барсук -------------------------------------------------------------------
 
@@ -541,6 +768,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 — имя метода Qt
         if self.login_dialog is not None:
             self.login_dialog.reject()
+        # Тихо останавливаемся: начатые треки докачиваются, остальное — при следующем запуске.
+        self.download.shutdown(SHUTDOWN_WAIT_MS if self.download.busy else 5000)
         self.runner.shutdown()
         self.settings.window_geometry = base64.b64encode(bytes(self.saveGeometry())).decode()
         self._save()
@@ -551,6 +780,15 @@ class MainWindow(QMainWindow):
     def apply_colors(self, colors: Colors) -> None:
         """Цвета, которые рисуются вручную (полоса прогресса), при смене темы."""
         self.progress.set_colors(colors.neutral_bg, colors.accent, colors.badger_outline)
+        self.track_model.set_colors(
+            {
+                RowState.PENDING: colors.muted,
+                RowState.ACTIVE: colors.accent_text,
+                RowState.DONE: colors.success_text,
+                RowState.SKIPPED: colors.muted,
+                RowState.FAILED: colors.danger_text,
+            }
+        )
 
     def _not_yet(self) -> None:
         QMessageBox.information(self, APP_TITLE, NOT_YET)

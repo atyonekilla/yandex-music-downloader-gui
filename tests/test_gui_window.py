@@ -57,11 +57,12 @@ def test_button_roles(window: MainWindow) -> None:
     assert window.browse_button.property("role") is None
 
 
-def test_buttons_not_disabled_but_explain(window: MainWindow, qtbot, no_message_boxes) -> None:
-    for button in (window.download_button, window.cancel_button):
-        assert button.isEnabled()
-        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
-    assert len(no_message_boxes) == 2 and "4.4" in no_message_boxes[0]
+def test_download_explains_without_login(window: MainWindow, qtbot) -> None:
+    assert window.download_button.isEnabled()
+    assert not window.cancel_button.isEnabled()  # нечего отменять
+    assert not window.retry_button.isVisible()
+    qtbot.mouseClick(window.download_button, Qt.MouseButton.LeftButton)
+    assert window.link_message.isVisible() and "войдите" in window.link_message.text()
 
 
 def test_browse_saves_folder(window: MainWindow, settings_file: Path, tmp_path: Path) -> None:
