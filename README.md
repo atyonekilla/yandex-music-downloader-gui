@@ -46,6 +46,19 @@ py -m venv .venv
 
 ---
 
+## 📦 Сборка exe
+
+```powershell
+.\.venv\Scripts\python -m pip install -e ".[build]"
+.\.venv\Scripts\python scripts\build_exe.py
+```
+
+Результат — один файл `dist\YandexMusicDownloader.exe` (около 45 МБ). Скрипт сам рисует значок,
+прописывает версию в свойства файла и запускает собранный exe с `--self-check`:
+расшифровка, теги, хранилище токена, сертификаты и окно. Код выхода 0 — всё на месте.
+
+---
+
 ## 🔗 Какие ссылки понимает
 
 ```text

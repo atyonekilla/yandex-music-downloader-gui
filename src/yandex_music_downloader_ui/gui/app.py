@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication
 
 from .. import __version__
 from ..services.auth import AuthBackend, KeyringTokenStore
+from . import self_check
 from .badger import app_icon
 from .main_window import APP_TITLE, MainWindow
 from .settings import load_settings, settings_path
@@ -38,6 +39,9 @@ def create_window(app: QApplication) -> MainWindow:
 
 
 def main() -> int:
+    check, report = self_check.requested(sys.argv[1:])
+    if check:
+        return self_check.run(report)
     set_app_user_model_id()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
