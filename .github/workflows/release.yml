@@ -1,0 +1,71 @@
+# Релиз по тегу v*: тег сверяется с версией, затем те же проверки и сборка, что в ci.yml,
+# и создаётся ЧЕРНОВИК релиза с exe и SHA256SUMS.txt. Публикует его человек вручную.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Тег совпадает с версией программы
+        run: |
+          version=$(python3 -c "import ast, pathlib; tree = ast.parse(pathlib.Path('src/yandex_music_downloader_ui/__init__.py').read_text(encoding='utf-8')); print(next(n.value.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == '__version__'))")
+          echo "Тег: $GITHUB_REF_NAME, версия в коде: $version"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Тег $GITHUB_REF_NAME не совпадает с версией v$version в src/yandex_music_downloader_ui/__init__.py"
+            exit 1
+          fi
+
+  check:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # нужна история для списка изменений
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: YandexMusicDownloader-exe
+          path: dist
+
+      - name: Контрольная сумма и список изменений
+        run: |
+          cd dist
+          sha256sum YandexMusicDownloader.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+          previous=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          {
+            echo "## Изменения"
+            echo
+            if [ -n "$previous" ]; then
+              git log --no-merges --pretty="- %s" "$previous..$GITHUB_REF_NAME"
+            else
+              git log --no-merges --pretty="- %s" "$GITHUB_REF_NAME"
+            fi
+            echo
+            echo "SHA-256 файла — в SHA256SUMS.txt."
+          } > notes.md
+
+      - name: Черновик релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Yandex Music Downloader $GITHUB_REF_NAME" --notes-file notes.md \
+            dist/YandexMusicDownloader.exe dist/SHA256SUMS.txt

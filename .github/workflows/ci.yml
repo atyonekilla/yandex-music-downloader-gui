@@ -1,0 +1,52 @@
+# Проверка на каждый push и pull request: ruff, тесты, сборка exe с --self-check.
+# Собранный exe лежит в артефактах запуска 7 дней. release.yml вызывает этот же файл.
+name: ci
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Зависимости
+        run: python -m pip install -e ".[dev,build]"
+
+      - name: Ruff
+        run: |
+          python -m ruff check src tests scripts
+          python -m ruff format --check src tests scripts
+
+      - name: Тесты
+        run: python -m pytest -q
+
+      - name: Сборка exe и проверка --self-check
+        run: python scripts/build_exe.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YandexMusicDownloader-exe
+          path: dist/YandexMusicDownloader.exe
+          retention-days: 7
+          if-no-files-found: error

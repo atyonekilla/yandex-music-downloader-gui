@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yandex-music-downloader-ui"
-version = "0.1.0"
+dynamic = ["version"]  # из yandex_music_downloader_ui.__version__
 description = "Загрузчик музыки с Яндекс.Музыки с интерфейсом на Qt"
 requires-python = ">=3.11"
 license = "MIT"
@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff",
+    "ruff==0.17.6",  # закреплён: новая версия может иначе форматировать и сломать CI
     "pytest",
     "pytest-qt",
 ]
@@ -28,6 +28,9 @@ build = [
 
 [project.gui-scripts]
 yandex-music-downloader-ui = "yandex_music_downloader_ui.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "yandex_music_downloader_ui.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
